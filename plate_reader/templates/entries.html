@@ -1,0 +1,31 @@
+{% if filter_error %}
+<p class="empty error" role="alert">{{ filter_error }}</p>
+{% elif records %}
+<div class="table-scroll">
+  <table>
+    <thead><tr><th>Госномер</th><th>Камера</th><th>Автомобиль появился</th><th>Номер прочитан</th><th>Снимок</th></tr></thead>
+    <tbody>
+      {% for record in records %}
+      <tr>
+        <td><span class="plate">{{ record.plate | plate }}</span></td>
+        <td>{{ record.camera_name }}</td>
+        <td class="date">{{ record.appeared_at | local_date }}</td>
+        <td class="date">{{ record.read_at | local_date }}</td>
+        <td><a href="{{ url_for('snapshot', record_id=record.id) }}" target="_blank" rel="noopener">Открыть <span class="sr-only">снимок {{ record.plate | plate }}</span></a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% elif page == 1 %}
+<p class="empty">Записей пока нет.</p>
+{% else %}
+<p class="empty">На этой странице нет записей.</p>
+{% endif %}
+{% if page > 1 or has_next %}
+<nav class="pagination" aria-label="Страницы журнала">
+  {% if page > 1 %}<a href="{{ url_for('index').include_query_params(page=page-1, **args) }}">Назад</a>{% endif %}
+  <span>Страница {{ page }}</span>
+  {% if has_next %}<a href="{{ url_for('index').include_query_params(page=page+1, **args) }}">Далее</a>{% endif %}
+</nav>
+{% endif %}

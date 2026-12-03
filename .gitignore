@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+/config.json
+/data/
+/models/
+
+# Local agent files
+/.scratch/
+/.agents/
+/docs/
+/AGENTS.md
+/GLOSSARY.md
+/skills-lock.json
