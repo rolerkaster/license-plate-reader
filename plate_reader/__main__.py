@@ -8,7 +8,8 @@ from sqlite3 import Error as DatabaseError
 from threading import Event, Thread
 from time import monotonic, process_time
 
-from waitress import create_server
+import httpx
+import uvicorn
 
 from .assessment import assess, load_labels
 from .config import Camera, Settings, load_settings
@@ -47,7 +48,6 @@ def serve(args: argparse.Namespace) -> None:
     models = RecognitionModels(args.model_dir, settings)
     workers = [CameraWorker(camera, settings, models, journal) for camera in settings.cameras]
     app = create_app(journal, operator, lambda: [worker.status() for worker in workers])
-    service = create_server(app, host="127.0.0.1", port=args.port)
     stop = Event()
     caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
     try:
@@ -55,12 +55,12 @@ def serve(args: argparse.Namespace) -> None:
             worker.start()
         caretaker.start()
         log.info("Журнал доступен на http://127.0.0.1:%s/", args.port)
-        service.run()
+        uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, proxy_headers=False,
+                    access_log=False, log_config=None)
     finally:
         stop.set()
         for worker in workers:
             worker.stop()
-        service.close()
         if caretaker.ident is not None:
             caretaker.join(timeout=10)
         for worker in workers:
@@ -111,6 +111,8 @@ def main() -> None:
     evaluation.add_argument("--output", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # HTTPX request logs include the ZoneMinder stream URL and its token.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
         if args.command == "init-operator":
             add_operator(args.data_dir)
@@ -118,7 +120,7 @@ def main() -> None:
             serve(args)
         else:
             assess_file(args)
-    except (OSError, ValueError, TypeError, KeyError, DatabaseError) as error:
+    except (OSError, ValueError, TypeError, KeyError, DatabaseError, httpx.HTTPError) as error:
         parser.exit(1, f"Ошибка: {error}\n")
     except KeyboardInterrupt:
         pass

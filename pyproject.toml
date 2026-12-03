@@ -1,0 +1,31 @@
+[project]
+name = "check-cars-plate"
+version = "0.1.0"
+description = "Распознавание российских госномеров и локальный журнал проездов"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "fast-alpr==0.4.0",
+    "fastapi>=0.165.1,<1",
+    "httpx>=0.28,<1",
+    "itsdangerous>=2.2,<3",
+    "jinja2>=3.1,<4",
+    "numpy>=2,<3",
+    "onnxruntime>=1.19.2,<2",
+    "opencv-python-headless>=4.9.0.80,<6",
+    "python-multipart>=0.0.22,<1",
+    "scipy>=1.14,<2",
+    "starlette>=0.46,<2",
+    "uvicorn>=0.34,<1",
+    "werkzeug>=3.1,<4",
+]
+
+[dependency-groups]
+dev = ["ruff>=0.11,<1"]
+
+[tool.poetry]
+packages = [{ include = "plate_reader" }]
+
+[build-system]
+requires = ["poetry-core>=2,<3"]
+build-backend = "poetry.core.masonry.api"

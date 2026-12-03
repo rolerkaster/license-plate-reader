@@ -10,8 +10,8 @@ from time import monotonic, time
 from urllib.parse import urlsplit
 
 import cv2
+import httpx
 import numpy as np
-import requests
 
 from .config import Camera, Settings
 from .journal import Journal
@@ -25,10 +25,10 @@ MAX_JPEG_BYTES = 16 * 1024 * 1024
 STREAM_TIMEOUT = 6
 
 
-def mjpeg_frames(response: requests.Response) -> Iterator[np.ndarray]:
+def mjpeg_frames(response: httpx.Response) -> Iterator[np.ndarray]:
     buffer = bytearray()
     last_frame = monotonic()
-    for chunk in response.iter_content(chunk_size=8192):
+    for chunk in response.iter_bytes():
         buffer.extend(chunk)
         while buffer:
             start = buffer.find(JPEG_START)
@@ -53,12 +53,11 @@ def mjpeg_frames(response: requests.Response) -> Iterator[np.ndarray]:
             raise OSError("Нет кадров MJPEG")
 
 
-def zoneminder_auth(session: requests.Session, login_url: str | None) -> dict[str, str]:
+def zoneminder_auth(client: httpx.Client, login_url: str | None) -> dict[str, str]:
     if not login_url:
         return {}
-    response = session.post(login_url, data={"user": environ["ZONEMINDER_USER"],
-                                            "pass": environ["ZONEMINDER_PASSWORD"]},
-                            timeout=(5, STREAM_TIMEOUT), allow_redirects=False)
+    response = client.post(login_url, data={"user": environ["ZONEMINDER_USER"],
+                                          "pass": environ["ZONEMINDER_PASSWORD"]})
     response.raise_for_status()
     payload = response.json()
     if not isinstance(payload, dict):
@@ -74,12 +73,13 @@ def zoneminder_auth(session: requests.Session, login_url: str | None) -> dict[st
 def http_frames(camera: Camera, settings: Settings) -> Generator[np.ndarray, None, None]:
     if settings.stream_url is None:
         raise ValueError("Не настроен URL потока ZoneMinder")
-    with requests.Session() as session:
+    with httpx.Client(timeout=httpx.Timeout(STREAM_TIMEOUT, connect=5), follow_redirects=False) as client:
         params = {"mode": "jpeg", "monitor": str(camera.monitor),
                   "maxfps": str(max(1, round(settings.analysis_fps))), "buffer": "0"}
-        params.update(zoneminder_auth(session, settings.login_url))
-        with session.get(settings.stream_url, params=params, stream=True, timeout=(5, STREAM_TIMEOUT),
-                         allow_redirects=False) as response:
+        params.update(zoneminder_auth(client, settings.login_url))
+        url = httpx.URL(settings.stream_url)
+        url = url.copy_with(params=[*url.params.multi_items(), *params.items()])
+        with client.stream("GET", url) as response:
             response.raise_for_status()
             if response.status_code != 200:
                 raise OSError("Неожиданный ответ на запрос потока ZoneMinder")
@@ -167,7 +167,7 @@ class CameraWorker:
                         self.state = "live"
                         self.changed_frame.notify()
                     backoff = 1
-            except (OSError, TypeError, ValueError, requests.RequestException, cv2.error) as error:
+            except (OSError, TypeError, ValueError, httpx.HTTPError, cv2.error) as error:
                 # URLs and API responses may contain credentials.
                 log.info("Поток %s прерван (%s)", self.camera.id, type(error).__name__)
             finally:

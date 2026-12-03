@@ -36,5 +36,5 @@
   <section id="entries" class="panel entries" aria-label="Записи журнала">{% include 'entries.html' %}</section>
   <p id="refresh-error" class="error" role="status" hidden>Не удалось обновить журнал. Повторяем подключение.</p>
 </main>
-<script src="{{ url_for('static', filename='journal.js') }}" defer></script>
+<script src="{{ url_for('static', path='/journal.js') }}" defer></script>
 {% endblock %}

@@ -4,11 +4,11 @@
 
 ## Запуск в Windows
 
-Установи 64-битный Python 3.12. В PowerShell из каталога проекта создай окружение и рабочую конфигурацию.
+Установи 64-битный Python 3.12 и Poetry 2.2 или новее. В PowerShell из каталога проекта выбери интерпретатор, установи зависимости из `poetry.lock` и создай рабочую конфигурацию. [Установка Poetry](https://python-poetry.org/docs/#installation)
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+poetry env use (py -3.12 -c "import sys; print(sys.executable)")
+poetry sync --only main
 Copy-Item config.example.json config.json
 ```
 
@@ -22,14 +22,18 @@ $env:ZONEMINDER_USER = $zmCredential.UserName
 $env:ZONEMINDER_PASSWORD = $zmCredential.GetNetworkCredential().Password
 ```
 
+Если для HTTPS в ZoneMinder используется собственный центр сертификации, укажи путь к его набору сертификатов PEM в переменной `SSL_CERT_FILE`. [Переменные окружения HTTPX](https://www.python-httpx.org/environment_variables/)
+
 Если вместо MJPEG в ZoneMinder включена RTSP-ретрансляция, замени `"monitor": 1` у соответствующей камеры на `"rtsp_env": "ZM_ENTRANCE_RTSP"` и задай в этой переменной полный RTSP-адрес. Для каждой камеры можно выбрать свой способ подключения. [Настройка RTSP в ZoneMinder](https://zoneminder.readthedocs.io/en/stable/userguide/definemonitor/definemonitor_viewing.html#viewing-tab)
 
-Создай пароль локального оператора один раз и запусти сервис.
+При первой установке создай пароль локального оператора, затем запусти сервис.
 
 ```powershell
-.\.venv\Scripts\python.exe -m plate_reader init-operator
-.\.venv\Scripts\python.exe -m plate_reader serve
+poetry run python -m plate_reader init-operator
+poetry run python -m plate_reader serve
 ```
+
+После обновления с версии на Flask войди в журнал заново с существующим паролем.
 
 Открой `http://127.0.0.1:8080/` и войди как `operator`. Журнал обновляется автоматически. Фильтр периода использует время чтения номера. Времена отображаются в часовом поясе Windows. Для живого потока время кадра определяется с момента его получения сервисом. Записи и снимки хранятся вместе в `data/journal.sqlite3`.
 
@@ -52,7 +56,15 @@ start_s,end_s,plate
 ```
 
 ```powershell
-.\.venv\Scripts\python.exe -m plate_reader assess --video entrance-day.mp4 --labels entrance-day.csv --camera entrance --lighting day --output entrance-day.json
+poetry run python -m plate_reader assess --video entrance-day.mp4 --labels entrance-day.csv --camera entrance --lighting day --output entrance-day.json
 ```
 
 Повтори проверку для обеих камер отдельно для дня и ночи. Отчёт содержит полные совпадения, ошибочные чтения, пропуски, дубли, чтения вне размеченных проездов и медианное время обработки кадра. При нескольких одновременно видимых автомобилях отчёт сопоставляет ошибочное чтение по времени. Такие случаи можно сверить по видео. Отчёт пилота нужен для выбора порогов качества и оценки пригодности CPU.
+
+## Проверка кода
+
+```powershell
+poetry sync
+poetry run ruff check plate_reader tests
+poetry run python -m unittest discover -s tests -v
+```

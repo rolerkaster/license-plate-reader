@@ -5,21 +5,22 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from flask import (
-    Flask,
-    Response,
-    abort,
-    jsonify,
-    redirect,
-    render_template,
-    request,
-    session,
-    url_for,
-)
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from starlette.datastructures import MutableHeaders
+from starlette.middleware.sessions import SessionMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .journal import Journal, Search
 from .plates import display_plate, normalize
+
+WEB_DIR = Path(__file__).resolve().parent
+MAX_FORM_BYTES = 16_384
 
 
 @dataclass(frozen=True)
@@ -48,62 +49,90 @@ def parse_date(value: str) -> float | None:
     return datetime.fromisoformat(value).timestamp() if value else None
 
 
-def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]]) -> Flask:
-    app = Flask(__name__)
-    app.config.update(SECRET_KEY=operator.secret_key, SESSION_COOKIE_HTTPONLY=True,
-                      SESSION_COOKIE_SAMESITE="Strict", TRUSTED_HOSTS=["127.0.0.1", "localhost"],
-                      MAX_CONTENT_LENGTH=16_384)
-    app.jinja_env.filters.update(plate=display_plate, local_date=local_date)
+def csrf_token(request: Request) -> str:
+    if "csrf" not in request.session:
+        request.session["csrf"] = secrets.token_urlsafe(24)
+    return request.session["csrf"]
 
-    def csrf_token() -> str:
-        if "csrf" not in session:
-            session["csrf"] = secrets.token_urlsafe(24)
-        return session["csrf"]
 
-    def check_csrf() -> None:
-        posted = request.form.get("csrf", "").encode()
-        if not secrets.compare_digest(posted, csrf_token().encode()):
-            abort(400)
+async def checked_form(request: Request) -> dict[str, str]:
+    fields = {}
+    async with request.form() as form:
+        for key, value in form.multi_items():
+            if isinstance(value, str):
+                fields.setdefault(key, value)
+    if not secrets.compare_digest(fields.get("csrf", "").encode(), csrf_token(request).encode()):
+        raise HTTPException(400)
+    return fields
 
-    @app.before_request
-    def require_operator():
-        if request.endpoint not in {"login", "static", None} and not session.get("operator"):
-            return redirect(url_for("login"))
 
-    @app.after_request
-    def response_headers(response):
-        if request.endpoint != "static":
-            response.headers["Cache-Control"] = "no-store"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
-        )
-        return response
+class JournalHeadersMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
 
-    @app.route("/login", methods=["GET", "POST"])
-    def login():
-        if session.get("operator"):
-            return redirect(url_for("index"))
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                if not scope["path"].startswith("/static/"):
+                    headers["Cache-Control"] = "no-store"
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Content-Security-Policy"] = (
+                    "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+                )
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers if scope["type"] == "http" else send)
+
+
+def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]]) -> FastAPI:
+    app = FastAPI(openapi_url=None, redirect_slashes=False, max_body_size=MAX_FORM_BYTES)
+    app.add_middleware(SessionMiddleware, secret_key=operator.secret_key, same_site="strict", max_age=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"], www_redirect=False)
+    app.add_middleware(JournalHeadersMiddleware)
+    app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
+    templates = Jinja2Templates(directory=WEB_DIR / "templates")
+    templates.env.filters.update(plate=display_plate, local_date=local_date)
+
+    def redirect_to(route: str) -> RedirectResponse:
+        return RedirectResponse(app.url_path_for(route), status_code=302)
+
+    async def require_operator(request: Request) -> None:
+        if not request.session.get("operator"):
+            raise HTTPException(302, headers={"Location": app.url_path_for("login")})
+
+    protected = APIRouter(dependencies=[Depends(require_operator)])
+
+    @app.api_route("/login", methods=["GET", "HEAD", "POST"], response_class=HTMLResponse)
+    async def login(request: Request) -> Response:
+        if request.session.get("operator"):
+            return redirect_to("index")
         error = None
         if request.method == "POST":
-            check_csrf()
-            valid = check_password_hash(operator.password_hash, request.form.get("password", ""))
-            if request.form.get("username") == "operator" and valid:
-                session.clear()
-                session["operator"] = True
-                return redirect(url_for("index"))
+            fields = await checked_form(request)
+            valid = await run_in_threadpool(check_password_hash, operator.password_hash, fields.get("password", ""))
+            if fields.get("username") == "operator" and valid:
+                request.session.clear()
+                request.session["operator"] = True
+                return redirect_to("index")
             error = "Проверьте имя пользователя и пароль."
-        return render_template("login.html", csrf=csrf_token(), error=error), 401 if error else 200
+        return templates.TemplateResponse(
+            request, "login.html", {"csrf": csrf_token(request), "error": error}, status_code=401 if error else 200
+        )
 
-    @app.post("/logout")
-    def logout():
-        check_csrf()
-        session.clear()
-        return redirect(url_for("login"))
+    @protected.post("/logout")
+    async def logout(request: Request) -> RedirectResponse:
+        await checked_form(request)
+        request.session.clear()
+        return redirect_to("login")
 
-    def journal_page():
-        args = {key: request.args.get(key, "") for key in ("plate", "camera", "since", "until")}
-        page = max(1, min(100_000, request.args.get("page", 1, type=int)))
+    def journal_page(request: Request):
+        query = dict(reversed(request.query_params.multi_items()))
+        args = {key: query.get(key, "") for key in ("plate", "camera", "since", "until")}
+        try:
+            page = max(1, min(100_000, int(query.get("page", "1"))))
+        except ValueError:
+            page = 1
         try:
             since, until = parse_date(args["since"]), parse_date(args["until"])
             if since is not None and until is not None and since > until:
@@ -113,29 +142,35 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         records, has_next = journal.search(Search(normalize(args["plate"]), args["camera"], since, until, page))
         return args, page, records, has_next, None
 
-    @app.get("/")
-    def index():
-        args, page, records, has_next, error = journal_page()
+    @protected.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def index(request: Request) -> Response:
+        args, page, records, has_next, error = journal_page(request)
         camera_status = statuses()
         cameras = journal.cameras() | {camera["id"]: camera["name"] for camera in camera_status}
-        return render_template("index.html", args=args, page=page, records=records, has_next=has_next,
-                               filter_error=error, cameras=cameras, statuses=camera_status, csrf=csrf_token())
+        return templates.TemplateResponse(
+            request, "index.html",
+            {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
+             "cameras": cameras, "statuses": camera_status, "csrf": csrf_token(request)},
+        )
 
-    @app.get("/entries")
-    def entries():
-        args, page, records, has_next, error = journal_page()
-        return render_template("entries.html", args=args, page=page, records=records, has_next=has_next,
-                               filter_error=error)
+    @protected.api_route("/entries", methods=["GET", "HEAD"], response_class=HTMLResponse)
+    def entries(request: Request) -> Response:
+        args, page, records, has_next, error = journal_page(request)
+        return templates.TemplateResponse(
+            request, "entries.html",
+            {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error},
+        )
 
-    @app.get("/camera-status")
-    def camera_status():
-        return jsonify(statuses())
+    @protected.api_route("/camera-status", methods=["GET", "HEAD"])
+    def camera_status() -> list[dict]:
+        return statuses()
 
-    @app.get("/snapshots/<int:record_id>.jpg")
-    def snapshot(record_id: int):
+    @protected.api_route("/snapshots/{record_id:int}.jpg", methods=["GET", "HEAD"])
+    def snapshot(record_id: int) -> Response:
         image = journal.snapshot(record_id)
         if image is None:
-            abort(404)
-        return Response(image, mimetype="image/jpeg")
+            raise HTTPException(404)
+        return Response(image, media_type="image/jpeg")
 
+    app.include_router(protected)
     return app

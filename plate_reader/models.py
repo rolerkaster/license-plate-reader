@@ -3,9 +3,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import cv2
+import httpx
 import numpy as np
 import onnxruntime as ort
-import requests
 from fast_alpr import ALPR
 
 from .config import Settings
@@ -30,9 +30,10 @@ def download_vehicle_model(path: Path) -> None:
     with NamedTemporaryFile(dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
         try:
-            with requests.get(YOLOX_URL, stream=True, timeout=(10, 30)) as response:
+            with httpx.stream("GET", YOLOX_URL, follow_redirects=True,
+                              timeout=httpx.Timeout(30, connect=10)) as response:
                 response.raise_for_status()
-                for chunk in response.iter_content(64 * 1024):
+                for chunk in response.iter_bytes():
                     file.write(chunk)
         except BaseException:
             file.close()

@@ -24,8 +24,8 @@
 {% endif %}
 {% if page > 1 or has_next %}
 <nav class="pagination" aria-label="Страницы журнала">
-  {% if page > 1 %}<a href="{{ url_for('index', page=page-1, **args) }}">Назад</a>{% endif %}
+  {% if page > 1 %}<a href="{{ url_for('index').include_query_params(page=page-1, **args) }}">Назад</a>{% endif %}
   <span>Страница {{ page }}</span>
-  {% if has_next %}<a href="{{ url_for('index', page=page+1, **args) }}">Далее</a>{% endif %}
+  {% if has_next %}<a href="{{ url_for('index').include_query_params(page=page+1, **args) }}">Далее</a>{% endif %}
 </nav>
 {% endif %}
