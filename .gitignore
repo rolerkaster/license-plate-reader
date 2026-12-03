@@ -5,3 +5,10 @@ __pycache__/
 /data/
 /models/
 
+# Local agent files
+/.scratch/
+/.agents/
+/docs/
+/AGENTS.md
+/GLOSSARY.md
+/skills-lock.json
