@@ -1,0 +1,128 @@
+import argparse
+import json
+import logging
+from getpass import getpass
+from os import cpu_count
+from pathlib import Path
+from sqlite3 import Error as DatabaseError
+from threading import Event, Thread
+from time import monotonic, process_time
+
+from waitress import create_server
+
+from .assessment import assess, load_labels
+from .config import Camera, Settings, load_settings
+from .journal import Journal
+from .models import RecognitionModels
+from .streams import CameraWorker, validate_stream_credentials
+from .web import Operator, create_app
+
+log = logging.getLogger("plate_reader")
+
+
+def maintenance(journal: Journal, workers: list[CameraWorker], stop: Event) -> None:
+    previous_cpu, previous_tick = process_time(), monotonic()
+    while not stop.wait(30):
+        cpu, tick = process_time(), monotonic()
+        percent = 100 * (cpu - previous_cpu) / ((tick - previous_tick) * (cpu_count() or 1))
+        previous_cpu, previous_tick = cpu, tick
+        statuses = [worker.status() for worker in workers]
+        details = " | ".join(f"{camera['name']}: {camera['performance'] or camera['label']}" for camera in statuses)
+        log.info("CPU процесса %.1f%% | %s", percent, details)
+        try:
+            journal.purge()
+        except DatabaseError:
+            log.exception("Не удалось удалить записи с истёкшим сроком хранения")
+
+
+def serve(args: argparse.Namespace) -> None:
+    operator_path = args.data_dir / "operator.json"
+    if not operator_path.is_file():
+        raise ValueError("Сначала создайте учётную запись командой init-operator.")
+    settings = load_settings(args.config)
+    validate_stream_credentials(settings)
+    operator = Operator.load(operator_path)
+    journal = Journal(args.data_dir / "journal.sqlite3")
+    log.info("Загрузка моделей распознавания на CPU")
+    models = RecognitionModels(args.model_dir, settings)
+    workers = [CameraWorker(camera, settings, models, journal) for camera in settings.cameras]
+    app = create_app(journal, operator, lambda: [worker.status() for worker in workers])
+    service = create_server(app, host="127.0.0.1", port=args.port)
+    stop = Event()
+    caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
+    try:
+        for worker in workers:
+            worker.start()
+        caretaker.start()
+        log.info("Журнал доступен на http://127.0.0.1:%s/", args.port)
+        service.run()
+    finally:
+        stop.set()
+        for worker in workers:
+            worker.stop()
+        service.close()
+        if caretaker.ident is not None:
+            caretaker.join(timeout=10)
+        for worker in workers:
+            worker.join()
+
+
+def add_operator(data_dir: Path) -> None:
+    path = data_dir / "operator.json"
+    if path.exists():
+        raise ValueError("Учётная запись operator уже создана.")
+    password = getpass("Пароль для пользователя operator: ")
+    if len(password) < 8:
+        raise ValueError("Укажите пароль длиной от 8 символов.")
+    if getpass("Повторите пароль: ") != password:
+        raise ValueError("Введённые пароли различаются.")
+    Operator.create(path, password)
+    print("Учётная запись operator создана.")
+
+
+def assess_file(args: argparse.Namespace) -> None:
+    defaults = Settings(cameras=())
+    settings = load_settings(args.config) if args.config.is_file() else defaults
+    expected = load_labels(args.labels)
+    models = RecognitionModels(args.model_dir, settings)
+    report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings)
+    rendered = json.dumps(report, ensure_ascii=False, indent=2)
+    if args.output:
+        with args.output.open("x", encoding="utf-8") as file:
+            file.write(rendered + "\n")
+    else:
+        print(rendered)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Распознавание российских госномеров")
+    parser.add_argument("--data-dir", type=Path, default=Path("data"))
+    parser.add_argument("--model-dir", type=Path, default=Path("models"))
+    parser.add_argument("--config", type=Path, default=Path("config.json"))
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init-operator", help="Создать учётную запись оператора")
+    live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
+    live.add_argument("--port", type=int, default=8080)
+    evaluation = commands.add_parser("assess", help="Проверить распознавание на размеченной записи")
+    evaluation.add_argument("--video", type=Path, required=True)
+    evaluation.add_argument("--labels", type=Path, required=True)
+    evaluation.add_argument("--camera", required=True)
+    evaluation.add_argument("--lighting", choices=("day", "night"), required=True)
+    evaluation.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    try:
+        if args.command == "init-operator":
+            add_operator(args.data_dir)
+        elif args.command == "serve":
+            serve(args)
+        else:
+            assess_file(args)
+    except (OSError, ValueError, TypeError, KeyError, DatabaseError) as error:
+        parser.exit(1, f"Ошибка: {error}\n")
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

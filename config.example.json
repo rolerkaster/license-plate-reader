@@ -1,0 +1,15 @@
+{
+  "zoneminder": {
+    "login_url": "https://zoneminder.example/zm/api/host/login.json",
+    "stream_url": "https://zoneminder.example/zm/cgi-bin/nph-zms"
+  },
+  "cameras": [
+    {"id": "entrance", "name": "Въезд", "monitor": 1},
+    {"id": "exit", "name": "Выезд", "monitor": 2}
+  ],
+  "analysis_fps": 6,
+  "inference_threads": 2,
+  "ocr_confidence": 0.75,
+  "confirmation_frames": 2,
+  "occlusion_seconds": 1.5
+}

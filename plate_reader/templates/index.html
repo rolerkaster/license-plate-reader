@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block body %}
+<header class="top">
+  <div class="layout top-content">
+    <h1>Журнал распознанных номеров</h1>
+    <form method="post" action="{{ url_for('logout') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <button class="quiet" type="submit">Выйти</button>
+    </form>
+  </div>
+</header>
+<main class="layout main">
+  <section class="cameras" aria-label="Состояние камер">
+    {% for camera in statuses %}
+    <article class="panel camera" data-camera="{{ camera.id }}">
+      <h2>{{ camera.name }}</h2>
+      <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
+      <small class="performance">{{ camera.performance }}</small>
+    </article>
+    {% endfor %}
+  </section>
+  <form method="get" class="panel filters" action="{{ url_for('index') }}">
+    <label>Номер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
+    <label>Камера
+      <select name="camera">
+        <option value="">Все камеры</option>
+        {% for id, name in cameras.items() %}
+        <option value="{{ id }}"{% if args.camera == id %} selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Прочитан с<input type="datetime-local" name="since" value="{{ args.since }}"></label>
+    <label>Прочитан до<input type="datetime-local" name="until" value="{{ args.until }}"></label>
+    <div class="actions"><button type="submit">Найти</button><a href="{{ url_for('index') }}">Сбросить</a></div>
+  </form>
+  <section id="entries" class="panel entries" aria-label="Записи журнала">{% include 'entries.html' %}</section>
+  <p id="refresh-error" class="error" role="status" hidden>Не удалось обновить журнал. Повторяем подключение.</p>
+</main>
+<script src="{{ url_for('static', filename='journal.js') }}" defer></script>
+{% endblock %}
