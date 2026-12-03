@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from math import hypot
 from typing import Protocol
 
@@ -104,7 +105,8 @@ class PassageTracker:
         self.first_frame = True
 
     def update(self, boxes: list[Box], frame_time: float, appeared_at: float,
-               width: int, height: int) -> list[Track]:
+               width: int, height: int,
+               is_occluder: Callable[[Track, Box], bool]) -> list[Track]:
         self.tracks = [track for track in self.tracks
                        if frame_time - track.last_seen <= self.occlusion_seconds]
         visible: list[Track] = []
@@ -114,6 +116,9 @@ class PassageTracker:
             scores = np.array([[similarity(track, box, frame_time) for box in boxes]
                                for track in self.tracks])
             scores[scores < 0.19] = 0
+            for track_index, box_index in zip(*scores.nonzero()):
+                if is_occluder(self.tracks[track_index], boxes[box_index]):
+                    scores[track_index, box_index] = 0
             previous, current = linear_sum_assignment(scores, maximize=True)
             for track_index, box_index in zip(previous, current):
                 if scores[track_index, box_index] > 0:
@@ -133,11 +138,10 @@ class PassageTracker:
         return visible
 
 
-def plate_belongs_to(reading: PlateReading, track: Track, visible: list[Track]) -> bool:
+def plate_center_in_box(reading: PlateReading, box: Box) -> bool:
     x, y = center(reading.box)
-    containing = [car for car in visible if car.box[0] <= x < car.box[2]
-                  and car.box[1] <= y < car.box[3]]
-    return len(containing) == 1 and containing[0] is track
+    left, top, right, bottom = box
+    return left <= x < right and top <= y < bottom
 
 
 class PassageReader:
@@ -153,18 +157,40 @@ class PassageReader:
     def process(self, frame: np.ndarray, frame_time: float, appeared_at: float,
                 read_clock: Callable[[], float], save: Callable[[Recognition], None]) -> int:
         height, width = frame.shape[:2]
-        visible = self.tracker.update(self.models.vehicles(frame), frame_time, appeared_at, width, height)
+        boxes = self.models.vehicles(frame)
+
+        @cache
+        def read_plate(box: Box) -> PlateReading | None:
+            matching = [
+                reading for reading in self.models.readings(frame, box)
+                if reading.score >= self.settings.ocr_confidence
+                and PLATE.fullmatch(reading.text)
+                and [vehicle for vehicle in boxes if plate_center_in_box(reading, vehicle)] == [box]
+            ]
+            if not matching or len({reading.text for reading in matching}) > 1:
+                return None
+            return max(matching, key=lambda match: match.score)
+
+        def is_occluder(track: Track, box: Box) -> bool:
+            if not track.recorded or track.candidate is None:
+                return False
+            left, top, right, bottom = box
+            x1, y1, x2, y2 = track.box
+            if not (left < x1 and top < y1 and right > x2 and bottom > y2):
+                return False
+            # A different plate outside the enclosed vehicle belongs to the foreground vehicle.
+            reading = read_plate(box)
+            return (reading is not None and reading.text != track.candidate.text
+                    and not plate_center_in_box(reading, track.box))
+
+        visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, is_occluder)
         saved = 0
         for track in visible:
             if track.recorded:
                 continue
-            matching = [reading for reading in self.models.readings(frame, track.box)
-                        if reading.score >= self.settings.ocr_confidence
-                        and PLATE.fullmatch(reading.text)
-                        and plate_belongs_to(reading, track, visible)]
-            if not matching or len({reading.text for reading in matching}) > 1:
+            reading = read_plate(track.box)
+            if reading is None:
                 continue
-            reading = max(matching, key=lambda match: match.score)
             candidate = track.candidate
             if candidate and (candidate.text != reading.text or frame_time - candidate.last_seen > 2):
                 candidate = None

@@ -4,15 +4,18 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from plate_reader.config import Camera, load_settings
+from plate_reader.config import load_settings
 from plate_reader.models import Box, PlateReading
 from plate_reader.tracking import PassageReader, Recognition
 
 PILOT_CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
 CAR = (200, 100, 300, 200)
 TRUCK = (150, 50, 360, 245)
+COVERING_VEHICLE = (185, 85, 315, 215)
+LOW_PLATE = (188, 202, 248, 214)
 CAR_PLATE = PlateReading("А123ВС77", (230, 160, 280, 172), 0.95)
 TRUCK_PLATE = PlateReading("Х456МТ196", (175, 200, 235, 215), 0.95)
+PLATE_BANDS = {"А123ВС77": (64, 224), "Х456МТ196": (224, 64)}
 
 
 class Scene:
@@ -29,28 +32,33 @@ class Scene:
 
 class PassageTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.settings = load_settings(PILOT_CONFIG)
+        settings = load_settings(PILOT_CONFIG)
         self.scene = Scene()
-        self.entrance, self.exit = self.settings.cameras
         self.readers = {
-            camera.id: PassageReader(camera, self.scene, self.settings)
-            for camera in self.settings.cameras
+            camera.id: PassageReader(camera, self.scene, settings)
+            for camera in settings.cameras
         }
         self.observations: list[Recognition] = []
 
-    def process(self, tick: float, detections: dict[Box, PlateReading | None],
-                *, camera: Camera | None = None) -> None:
+    def process(self, frame_time: float, detections: dict[Box, PlateReading | None],
+                *, camera_id: str = "entrance") -> None:
         self.scene.detections = detections
         image = np.zeros((300, 400, 3), dtype=np.uint8)
-        captured_at = 100 + tick
-        reader = self.readers[(camera or self.entrance).id]
-        reader.process(image, tick, captured_at, lambda: captured_at + 0.125, self.observations.append)
+        for reading in detections.values():
+            if reading is None:
+                continue
+            left, top, right, bottom = reading.box
+            middle = (left + right) // 2
+            left_band, right_band = PLATE_BANDS[reading.text]
+            image[top:bottom, left:middle] = left_band
+            image[top:bottom, middle:right] = right_band
+        captured_at = 100 + frame_time
+        reader = self.readers[camera_id]
+        reader.process(image, frame_time, captured_at, lambda: captured_at + 0.125, self.observations.append)
 
     def test_stationary_car_is_recorded_once_while_plate_remains_readable(self):
         self.process(0, {})
-        self.process(0.25, {CAR: CAR_PLATE})
-        self.process(0.5, {CAR: CAR_PLATE})
-        for quarter in range(3, 13):
+        for quarter in range(1, 13):
             self.process(quarter / 4, {CAR: CAR_PLATE})
 
         self.assertEqual(len(self.observations), 1)
@@ -59,16 +67,28 @@ class PassageTest(unittest.TestCase):
                          ("entrance", "Въезд", "А123ВС77", 100.25, 100.625))
 
     def test_occluding_truck_and_car_each_have_their_own_passage(self):
+        covering_plate = PlateReading("Х456МТ196", LOW_PLATE, 0.95)
         self.process(0, {})
         self.process(0.25, {CAR: CAR_PLATE})
         self.process(0.5, {CAR: CAR_PLATE})
-        self.process(0.75, {TRUCK: TRUCK_PLATE})
-        self.process(1, {TRUCK: TRUCK_PLATE})
+        self.process(0.75, {COVERING_VEHICLE: covering_plate})
+        self.process(1, {COVERING_VEHICLE: covering_plate})
         self.process(1.25, {CAR: CAR_PLATE})
         self.process(1.5, {CAR: CAR_PLATE})
 
         self.assertEqual([(row.plate, row.appeared_at, row.read_at) for row in self.observations],
                          [("А123ВС77", 100.25, 100.625), ("Х456МТ196", 100.75, 101.125)])
+
+    def test_same_plate_on_larger_vehicle_detection_keeps_one_passage(self):
+        low_car_plate = PlateReading("А123ВС77", LOW_PLATE, 0.95)
+        self.process(0, {})
+        self.process(0.25, {CAR: CAR_PLATE})
+        self.process(0.5, {CAR: CAR_PLATE})
+        self.process(0.75, {COVERING_VEHICLE: low_car_plate})
+        self.process(1, {COVERING_VEHICLE: low_car_plate})
+
+        self.assertEqual([(row.plate, row.appeared_at, row.read_at) for row in self.observations],
+                         [("А123ВС77", 100.25, 100.625)])
 
     def test_plate_confirmed_after_occlusion_keeps_first_appearance_time(self):
         self.process(0, {})
@@ -80,10 +100,12 @@ class PassageTest(unittest.TestCase):
 
         self.assertEqual([(row.plate, row.appeared_at, row.read_at) for row in self.observations],
                          [("Х456МТ196", 100.5, 100.875), ("А123ВС77", 100.25, 101.375)])
-        for row, expected_shape in zip(self.observations, ((15, 60, 3), (12, 50, 3))):
-            snapshot = cv2.imdecode(np.frombuffer(row.snapshot, dtype=np.uint8), cv2.IMREAD_COLOR)
+        for row in self.observations:
+            snapshot = cv2.imdecode(np.frombuffer(row.snapshot, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
             assert snapshot is not None, f"Unreadable snapshot for {row.plate}"
-            self.assertEqual(snapshot.shape, expected_shape)
+            height, width = snapshot.shape
+            np.testing.assert_allclose(snapshot[height // 2, [width // 4, 3 * width // 4]],
+                                       PLATE_BANDS[row.plate], atol=8)
 
     def test_car_reentering_after_leaving_is_recorded_as_a_new_passage(self):
         approaching_edge = (260, 100, 360, 200)
@@ -104,13 +126,13 @@ class PassageTest(unittest.TestCase):
 
     def test_same_plate_on_two_cameras_is_recorded_for_each_camera(self):
         self.process(0, {})
-        self.process(0, {}, camera=self.exit)
+        self.process(0, {}, camera_id="exit")
         self.process(0.25, {CAR: CAR_PLATE})
-        self.process(0.5, {CAR: CAR_PLATE}, camera=self.exit)
+        self.process(0.5, {CAR: CAR_PLATE}, camera_id="exit")
         self.process(0.75, {CAR: CAR_PLATE})
-        self.process(1, {CAR: CAR_PLATE}, camera=self.exit)
+        self.process(1, {CAR: CAR_PLATE}, camera_id="exit")
         self.process(1.25, {CAR: CAR_PLATE})
-        self.process(1.25, {CAR: CAR_PLATE}, camera=self.exit)
+        self.process(1.25, {CAR: CAR_PLATE}, camera_id="exit")
 
         self.assertEqual([
             (row.camera_id, row.camera_name, row.plate, row.appeared_at, row.read_at)
@@ -122,7 +144,7 @@ class PassageTest(unittest.TestCase):
 
     def test_reading_after_reconnection_keeps_unknown_appearance_time(self):
         self.process(0, {})
-        self.readers[self.entrance.id].reset()
+        self.readers["entrance"].reset()
         self.process(9, {CAR: CAR_PLATE})
         self.process(9.25, {CAR: CAR_PLATE})
 
