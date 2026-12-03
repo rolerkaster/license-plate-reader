@@ -21,6 +21,11 @@ CAR = (20, 20, 280, 150)
 PLATE = (65, 85, 235, 125)
 
 
+def journal_client(journal: Journal) -> FlaskClient:
+    operator = Operator(generate_password_hash("test password"), "testing key")
+    return create_app(journal, operator, list).test_client()
+
+
 def login_operator(test: unittest.TestCase, client: FlaskClient) -> None:
     login_page = client.get("/login").get_data(as_text=True)
     match = re.search(r'name="csrf" value="([^"]+)"', login_page)
@@ -57,9 +62,7 @@ class PassageJournalTest(unittest.TestCase):
         self.scene = ControlledScene()
         settings = load_settings(PILOT_CONFIG)
         self.reader = PassageReader(settings.cameras[0], self.scene, settings)
-        app = create_app(self.journal, Operator(generate_password_hash("test password"), "testing key"),
-                         list)
-        self.client = app.test_client()
+        self.client = journal_client(self.journal)
         login_operator(self, self.client)
         self.started_at = int(time())
 
@@ -80,18 +83,20 @@ class PassageJournalTest(unittest.TestCase):
 
     def test_operator_sees_two_digit_region_on_confirmation_and_opens_snapshot(self):
         frame, plate_image = frame_with_plate("A123BC77")
-        reading = PlateReading("A123BC77", PLATE, 0.95)
+        reading = PlateReading("А123ВС77", PLATE, 0.95)
         self.process_frame(np.zeros_like(frame), 0, vehicle_visible=False)
         self.process_frame(frame, 1)
-        self.process_frame(frame, 2, reading)
+        self.process_frame(frame, 2, PlateReading("А128ВС77", PLATE, 0.95))
+        self.assertIn("Записей пока нет.", self.entries())
+        self.process_frame(frame, 3, reading)
         self.assertIn("Записей пока нет.", self.entries())
 
-        self.process_frame(frame, 3, reading)
+        self.process_frame(frame, 4, reading)
         entries = self.entries()
         self.assertIn("А123ВС 77", entries)
         self.assertIn("<td>Въезд</td>", entries)
         self.assertRegex(entries, rf'{re.escape(self.date_at(1))}</td>\s+'
-                                  rf'<td[^>]*>{re.escape(self.date_at(4))}</td>')
+                                  rf'<td[^>]*>{re.escape(self.date_at(5))}</td>')
         link = re.search(r'href="([^"]+)"[^>]*>Открыть', entries)
         assert link is not None
         snapshot = self.client.get(link.group(1))
@@ -102,7 +107,7 @@ class PassageJournalTest(unittest.TestCase):
 
     def test_operator_sees_three_digit_region_when_appearance_is_unknown_after_reconnection(self):
         frame, _ = frame_with_plate("X456MT196")
-        reading = PlateReading("X456MT196", PLATE, 0.95)
+        reading = PlateReading("Х456МТ196", PLATE, 0.95)
         self.process_frame(np.zeros_like(frame), 0, vehicle_visible=False)
         self.reader.reset()
         self.process_frame(frame, 1, reading)
@@ -134,9 +139,7 @@ class JournalAccessTest(unittest.TestCase):
             journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, now, b"sample jpeg"))
             journal.append(Recognition("entrance", "Въезд", "А123ВС97", None, now - 31 * 86400, b"old"))
             journal.append(Recognition("exit", "Выезд", "Х123МТ77", None, now, b"different camera"))
-            app = create_app(journal, Operator(generate_password_hash("test password"), "testing key"),
-                             list)
-            client = app.test_client()
+            client = journal_client(journal)
             self.assertEqual(client.get("/snapshots/1.jpg").status_code, 302)
             login_operator(self, client)
             rows = client.get("/entries?plate=123&camera=entrance").get_data(as_text=True)

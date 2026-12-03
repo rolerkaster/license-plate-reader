@@ -9,7 +9,7 @@ import requests
 from fast_alpr import ALPR
 
 from .config import Settings
-from .plates import normalize
+from .plates import supported_plate
 
 Box = tuple[int, int, int, int]
 YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
@@ -64,6 +64,7 @@ class RecognitionModels:
             detector_sess_options=options,
             ocr_sess_options=options,
         )
+        self.min_confidence = settings.ocr_confidence
         self.grid = np.concatenate([
             np.stack(np.meshgrid(np.arange(416 // stride), np.arange(416 // stride)), axis=-1)
             .reshape(-1, 2) for stride in (8, 16, 32)
@@ -103,16 +104,17 @@ class RecognitionModels:
         readings = []
         for result in self.plate_model.predict(crop):
             ocr = result.ocr
-            if ocr is None:
+            if ocr is None or not (plate := supported_plate(ocr.text)):
                 continue
             confidence = ocr.confidence
             if isinstance(confidence, list):
-                plate_length = len(normalize(ocr.text))
-                confidence = min(confidence[:plate_length], default=0) if len(confidence) >= plate_length else 0
+                confidence = min(confidence[:len(plate)], default=0) if len(confidence) >= len(plate) else 0
+            if confidence < self.min_confidence:
+                continue
             box = result.detection.bounding_box
             start_x, start_y = max(left, left + box.x1), max(top, top + box.y1)
             end_x, end_y = min(width, left + box.x2), min(height, top + box.y2)
             plate_width, plate_height = end_x - start_x, end_y - start_y
             if plate_width >= 24 and plate_height >= 6 and plate_width / plate_height >= 2.1:
-                readings.append(PlateReading(ocr.text, (start_x, start_y, end_x, end_y), confidence))
+                readings.append(PlateReading(plate, (start_x, start_y, end_x, end_y), confidence))
         return readings

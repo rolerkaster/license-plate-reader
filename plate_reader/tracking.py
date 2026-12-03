@@ -9,13 +9,15 @@ from scipy.optimize import linear_sum_assignment
 
 from .config import Camera, Settings
 from .models import Box, PlateReading
-from .plates import supported_plate
+from .plates import PLATE
 
 
 class RecognitionBackend(Protocol):
     def vehicles(self, frame: np.ndarray) -> list[Box]: ...
 
-    def readings(self, frame: np.ndarray, vehicle: Box) -> list[PlateReading]: ...
+    def readings(self, frame: np.ndarray, vehicle: Box) -> list[PlateReading]:
+        """Return readings with normalized plate text."""
+        ...
 
 
 @dataclass(frozen=True)
@@ -156,12 +158,10 @@ class PassageReader:
         for track in visible:
             if track.recorded:
                 continue
-            matching = []
-            for reading in self.models.readings(frame, track.box):
-                if (reading.score >= self.settings.ocr_confidence
-                        and (plate := supported_plate(reading.text))
-                        and plate_belongs_to(reading, track, visible)):
-                    matching.append(PlateReading(plate, reading.box, reading.score))
+            matching = [reading for reading in self.models.readings(frame, track.box)
+                        if reading.score >= self.settings.ocr_confidence
+                        and PLATE.fullmatch(reading.text)
+                        and plate_belongs_to(reading, track, visible)]
             if not matching or len({reading.text for reading in matching}) > 1:
                 continue
             reading = max(matching, key=lambda match: match.score)
