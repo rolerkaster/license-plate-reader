@@ -1,16 +1,19 @@
 import re
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import time
+from unittest.mock import patch
 
 import cv2
 import httpx
 import numpy as np
 from werkzeug.security import generate_password_hash
 
+from plate_reader.__main__ import maintenance
 from plate_reader.config import load_settings
 from plate_reader.journal import Journal
 from plate_reader.models import Box, PlateReading
@@ -108,6 +111,7 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.status_code, 200)
         self.assertEqual(snapshot.headers["content-type"], "image/jpeg")
         decoded = cv2.imdecode(np.frombuffer(snapshot.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert decoded is not None
         np.testing.assert_allclose(decoded, plate_image, atol=25)
 
     async def test_operator_sees_three_digit_region_when_appearance_is_unknown_after_reconnection(self):
@@ -137,28 +141,61 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
 
 
 class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
-    async def test_operator_can_find_current_record_and_open_its_snapshot(self):
-        now = time()
-        with TemporaryDirectory() as directory:
-            journal = Journal(Path(directory) / "journal.sqlite3")
-            journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, now, b"sample jpeg"))
-            journal.append(Recognition("entrance", "Въезд", "А123ВС97", None, now - 31 * 86400, b"old"))
-            journal.append(Recognition("exit", "Выезд", "Х123МТ77", None, now, b"different camera"))
-            client = await self.enterAsyncContext(journal_client(journal))
-            self.assertEqual((await client.get("/snapshots/1.jpg")).status_code, 302)
-            await login_operator(self, client)
-            rows = (await client.get("/entries?plate=123&camera=entrance")).text
-            self.assertIn("А123ВС 77", rows)
-            self.assertIn("Не установлено", rows)
-            self.assertNotIn("А123ВС 97", rows)
-            self.assertNotIn("Х123МТ", rows)
-            self.assertEqual((await client.get("/snapshots/1.jpg")).content, b"sample jpeg")
-            self.assertEqual((await client.get("/snapshots/2.jpg")).status_code, 404)
+    async def test_record_and_direct_snapshot_expire_at_thirty_days_after_reading(self):
+        now = int(time())
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        journal = Journal(directory / "journal.sqlite3")
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", now - 60, now, b"sample jpeg"))
+        client = await self.enterAsyncContext(journal_client(journal))
+        await login_operator(self, client)
+
+        with patch("plate_reader.journal.time", return_value=now + 30 * 86400 - 1) as clock:
+            rows = await client.get("/entries")
+            self.assertIn("А123ВС 77", rows.text)
+            link = re.search(r'href="([^"]+)"[^>]*>Открыть', rows.text)
+            assert link is not None
+            snapshot_url = link.group(1)
+            snapshot = await client.get(snapshot_url)
+            self.assertEqual(snapshot.status_code, 200)
+            self.assertEqual(snapshot.headers["cache-control"], "no-store")
+            self.assertEqual(snapshot.content, b"sample jpeg")
+
+            clock.return_value = now + 30 * 86400
+            self.assertIn("Записей пока нет.", (await client.get("/entries")).text)
+            self.assertEqual((await client.get(snapshot_url)).status_code, 404)
+
+    async def test_operator_combines_plate_camera_and_reading_period(self):
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        journal = Journal(directory / "journal.sqlite3")
+        reading = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+        since, until = reading - timedelta(minutes=5), reading + timedelta(minutes=5)
+        earlier = reading - timedelta(minutes=15)
+        later = reading + timedelta(minutes=15)
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", earlier.timestamp(), reading.timestamp(), b"match"))
+        journal.append(Recognition("entrance", "Въезд", "Х456МТ196", None, reading.timestamp(), b"different plate"))
+        journal.append(Recognition("exit", "Выезд", "А123ВС77", None, reading.timestamp(), b"different camera"))
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, earlier.timestamp(), b"read too early"))
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", reading.timestamp(), later.timestamp(), b"read too late"))
+        client = await self.enterAsyncContext(journal_client(journal))
+        await login_operator(self, client)
+
+        filters = {"plate": "a123bc 77", "camera": "entrance",
+                   "since": since.isoformat(timespec="minutes"), "until": until.isoformat(timespec="minutes")}
+        for path in ("/", "/entries"):
+            with self.subTest(path=path):
+                result = await client.get(path, params=filters)
+                self.assertEqual(result.status_code, 200)
+                self.assertEqual(re.findall(r'<td><span class="plate">([^<]+)</span></td>', result.text), ["А123ВС 77"])
+                link = re.search(r'href="([^"]+)"[^>]*>Открыть', result.text)
+                assert link is not None
+                self.assertEqual((await client.get(link.group(1))).content, b"match")
 
     async def test_session_protects_journal_and_logout(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
-        client = await self.enterAsyncContext(journal_client(Journal(directory / "journal.sqlite3")))
-        for path in ("/", "/entries", "/camera-status"):
+        journal = Journal(directory / "journal.sqlite3")
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, time(), b"sample jpeg"))
+        client = await self.enterAsyncContext(journal_client(journal))
+        for path in ("/", "/entries", "/camera-status", "/snapshots/1.jpg"):
             response = await client.get(path)
             self.assertEqual(response.status_code, 302)
             self.assertEqual(response.headers["location"], "/login")
@@ -194,3 +231,21 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(url.params["camera"], "entrance")
         self.assertEqual(url.params["page"], "1")
         self.assertEqual((await client.get(url)).status_code, 200)
+
+
+class JournalMaintenanceTest(unittest.TestCase):
+    def test_automatic_cleanup_deletes_expired_record_and_keeps_current_snapshot(self):
+        now = int(time())
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        journal = Journal(directory / "journal.sqlite3")
+        expired_at = now - 30 * 86400
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, expired_at, b"expired jpeg"))
+        journal.append(Recognition("entrance", "Въезд", "А123ВС97", expired_at - 60, now, b"current jpeg"))
+
+        stop = Event()
+        with patch.object(stop, "wait", side_effect=[False, True]), patch("plate_reader.journal.time", return_value=now):
+            maintenance(journal, [], stop)
+
+        with journal.connect() as database:
+            rows = database.execute("SELECT plate, snapshot FROM recognitions").fetchall()
+        self.assertEqual([tuple(row) for row in rows], [("А123ВС97", b"current jpeg")])

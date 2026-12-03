@@ -61,11 +61,12 @@ class Journal:
             rows = database.execute("""
                 SELECT id, camera_id, camera_name, plate, appeared_at, read_at
                 FROM recognitions
-                WHERE read_at >= ? AND (? = '' OR instr(plate, ?) > 0)
+                WHERE read_at > ? AND (? IS NULL OR read_at >= ?)
+                    AND (? = '' OR instr(plate, ?) > 0)
                     AND (? = '' OR camera_id = ?) AND (? IS NULL OR read_at <= ?)
                 ORDER BY read_at DESC, id DESC
                 LIMIT ? OFFSET ?
-            """, (max(cutoff, filters.since) if filters.since is not None else cutoff,
+            """, (cutoff, filters.since, filters.since,
                   filters.plate, filters.plate, filters.camera, filters.camera, filters.until,
                   filters.until, PAGE_SIZE + 1, (filters.page - 1) * PAGE_SIZE)).fetchall()
         return rows[:PAGE_SIZE], len(rows) > PAGE_SIZE
@@ -73,16 +74,16 @@ class Journal:
     def cameras(self) -> dict[str, str]:
         with self.connect() as database:
             rows = database.execute("""
-                SELECT camera_id, camera_name FROM recognitions WHERE read_at >= ? ORDER BY id
+                SELECT camera_id, camera_name FROM recognitions WHERE read_at > ? ORDER BY id
             """, (time() - RETENTION_SECONDS,))
             return {row["camera_id"]: row["camera_name"] for row in rows}
 
     def snapshot(self, record_id: int) -> bytes | None:
         with self.connect() as database:
-            row = database.execute("SELECT snapshot FROM recognitions WHERE id = ? AND read_at >= ?",
+            row = database.execute("SELECT snapshot FROM recognitions WHERE id = ? AND read_at > ?",
                                    (record_id, time() - RETENTION_SECONDS)).fetchone()
         return row["snapshot"] if row else None
 
     def purge(self) -> None:
         with self.connect() as database:
-            database.execute("DELETE FROM recognitions WHERE read_at < ?", (time() - RETENTION_SECONDS,))
+            database.execute("DELETE FROM recognitions WHERE read_at <= ?", (time() - RETENTION_SECONDS,))
