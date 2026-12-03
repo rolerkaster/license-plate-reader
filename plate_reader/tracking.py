@@ -98,6 +98,12 @@ def similarity(track: Track, box: Box, frame_time: float) -> float:
     return max(actual_overlap * 0.95, predicted_overlap, proximity)
 
 
+def substantially_encloses(outer: Box, inner: Box) -> bool:
+    left, top, right, bottom = outer
+    x1, y1, x2, y2 = inner
+    return left <= x1 and top <= y1 and right >= x2 and bottom >= y2 and overlap(outer, inner) <= 0.75
+
+
 class PassageTracker:
     def __init__(self, occlusion_seconds: float):
         self.occlusion_seconds = occlusion_seconds
@@ -106,7 +112,7 @@ class PassageTracker:
 
     def update(self, boxes: list[Box], frame_time: float, appeared_at: float,
                width: int, height: int,
-               is_occluder: Callable[[Track, Box], bool]) -> list[Track]:
+               read_plate: Callable[[Box], PlateReading | None]) -> list[Track]:
         self.tracks = [track for track in self.tracks
                        if frame_time - track.last_seen <= self.occlusion_seconds]
         visible: list[Track] = []
@@ -116,9 +122,7 @@ class PassageTracker:
             scores = np.array([[similarity(track, box, frame_time) for box in boxes]
                                for track in self.tracks])
             scores[scores < 0.19] = 0
-            for track_index, box_index in zip(*scores.nonzero()):
-                if is_occluder(self.tracks[track_index], boxes[box_index]):
-                    scores[track_index, box_index] = 0
+            self._resolve_enclosures(scores, boxes, read_plate)
             previous, current = linear_sum_assignment(scores, maximize=True)
             for track_index, box_index in zip(previous, current):
                 if scores[track_index, box_index] > 0:
@@ -136,6 +140,31 @@ class PassageTracker:
                 visible.append(track)
         self.first_frame = False
         return visible
+
+    def _resolve_enclosures(self, scores: np.ndarray, boxes: list[Box],
+                            read_plate: Callable[[Box], PlateReading | None]) -> None:
+        best_geometry = scores.max(axis=1)
+        for box_index, box in enumerate(boxes):
+            column = scores[:, box_index]
+            enclosed = [index for index in column.nonzero()[0]
+                        if substantially_encloses(box, self.tracks[index].box)]
+            if not enclosed:
+                continue
+            reading = read_plate(box)
+            if reading is None:
+                # Preserve the enclosed tracks while the foreground plate remains unreadable.
+                column[enclosed] = 0
+                continue
+            best_recorded_score = max((score for index, score in enumerate(column)
+                                       if self.tracks[index].recorded and index not in enclosed), default=0)
+            for index in enclosed:
+                track = self.tracks[index]
+                if track.candidate is not None and reading.text == track.candidate.text:
+                    # Let plate identity reclaim a track from a provisional detection.
+                    if column[index] >= best_recorded_score and column[index] >= best_geometry[index]:
+                        column[index] += 1
+                elif not plate_center_in_box(reading, track.box):
+                    column[index] = 0
 
 
 def plate_center_in_box(reading: PlateReading, box: Box) -> bool:
@@ -171,19 +200,7 @@ class PassageReader:
                 return None
             return max(matching, key=lambda match: match.score)
 
-        def is_occluder(track: Track, box: Box) -> bool:
-            if not track.recorded or track.candidate is None:
-                return False
-            left, top, right, bottom = box
-            x1, y1, x2, y2 = track.box
-            if not (left < x1 and top < y1 and right > x2 and bottom > y2):
-                return False
-            # A different plate outside the enclosed vehicle belongs to the foreground vehicle.
-            reading = read_plate(box)
-            return (reading is not None and reading.text != track.candidate.text
-                    and not plate_center_in_box(reading, track.box))
-
-        visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, is_occluder)
+        visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, read_plate)
         saved = 0
         for track in visible:
             if track.recorded:

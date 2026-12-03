@@ -10,11 +10,9 @@ from plate_reader.tracking import PassageReader, Recognition
 
 PILOT_CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
 CAR = (200, 100, 300, 200)
-TRUCK = (150, 50, 360, 245)
-COVERING_VEHICLE = (185, 85, 315, 215)
-LOW_PLATE = (188, 202, 248, 214)
+TRUCK = (185, 85, 315, 215)
 CAR_PLATE = PlateReading("А123ВС77", (230, 160, 280, 172), 0.95)
-TRUCK_PLATE = PlateReading("Х456МТ196", (175, 200, 235, 215), 0.95)
+TRUCK_PLATE = PlateReading("Х456МТ196", (188, 202, 248, 214), 0.95)
 PLATE_BANDS = {"А123ВС77": (64, 224), "Х456МТ196": (224, 64)}
 
 
@@ -67,25 +65,26 @@ class PassageTest(unittest.TestCase):
                          ("entrance", "Въезд", "А123ВС77", 100.25, 100.625))
 
     def test_occluding_truck_and_car_each_have_their_own_passage(self):
-        covering_plate = PlateReading("Х456МТ196", LOW_PLATE, 0.95)
         self.process(0, {})
         self.process(0.25, {CAR: CAR_PLATE})
         self.process(0.5, {CAR: CAR_PLATE})
-        self.process(0.75, {COVERING_VEHICLE: covering_plate})
-        self.process(1, {COVERING_VEHICLE: covering_plate})
-        self.process(1.25, {CAR: CAR_PLATE})
+        self.process(0.75, {TRUCK: None})
+        self.process(1, {TRUCK: TRUCK_PLATE})
+        self.process(1.25, {TRUCK: TRUCK_PLATE})
         self.process(1.5, {CAR: CAR_PLATE})
+        self.process(1.75, {CAR: CAR_PLATE})
 
         self.assertEqual([(row.plate, row.appeared_at, row.read_at) for row in self.observations],
-                         [("А123ВС77", 100.25, 100.625), ("Х456МТ196", 100.75, 101.125)])
+                         [("А123ВС77", 100.25, 100.625), ("Х456МТ196", 100.75, 101.375)])
 
-    def test_same_plate_on_larger_vehicle_detection_keeps_one_passage(self):
-        low_car_plate = PlateReading("А123ВС77", LOW_PLATE, 0.95)
+    def test_single_misread_on_larger_detection_does_not_duplicate_passage(self):
+        low_car_plate = PlateReading("А123ВС77", TRUCK_PLATE.box, 0.95)
         self.process(0, {})
         self.process(0.25, {CAR: CAR_PLATE})
         self.process(0.5, {CAR: CAR_PLATE})
-        self.process(0.75, {COVERING_VEHICLE: low_car_plate})
-        self.process(1, {COVERING_VEHICLE: low_car_plate})
+        self.process(0.75, {TRUCK: TRUCK_PLATE})
+        self.process(1, {TRUCK: low_car_plate})
+        self.process(1.25, {TRUCK: low_car_plate})
 
         self.assertEqual([(row.plate, row.appeared_at, row.read_at) for row in self.observations],
                          [("А123ВС77", 100.25, 100.625)])
