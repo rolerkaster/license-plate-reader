@@ -57,16 +57,17 @@ class Journal:
 
     def search(self, filters: Search) -> tuple[list[sqlite3.Row], bool]:
         cutoff = time() - RETENTION_SECONDS
+        since = max(cutoff, filters.since) if filters.since is not None else cutoff
         with self.connect() as database:
             rows = database.execute("""
                 SELECT id, camera_id, camera_name, plate, appeared_at, read_at
                 FROM recognitions
-                WHERE read_at > ? AND (? IS NULL OR read_at >= ?)
+                WHERE read_at >= ? AND read_at > ?
                     AND (? = '' OR instr(plate, ?) > 0)
                     AND (? = '' OR camera_id = ?) AND (? IS NULL OR read_at <= ?)
                 ORDER BY read_at DESC, id DESC
                 LIMIT ? OFFSET ?
-            """, (cutoff, filters.since, filters.since,
+            """, (since, cutoff,
                   filters.plate, filters.plate, filters.camera, filters.camera, filters.until,
                   filters.until, PAGE_SIZE + 1, (filters.page - 1) * PAGE_SIZE)).fetchall()
         return rows[:PAGE_SIZE], len(rows) > PAGE_SIZE

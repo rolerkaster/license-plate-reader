@@ -37,6 +37,10 @@ def page_csrf(page: httpx.Response) -> str:
     return match.group(1)
 
 
+def snapshot_links(page_html: str) -> list[str]:
+    return re.findall(r'href="([^"]+)"[^>]*>Открыть', page_html)
+
+
 async def login_operator(test: unittest.TestCase, client: httpx.AsyncClient) -> None:
     csrf = page_csrf(await client.get("/login"))
     response = await client.post("/login", data={"username": "operator", "password": "test password", "csrf": csrf})
@@ -105,9 +109,8 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<td>Въезд</td>", entries)
         self.assertRegex(entries, rf'{re.escape(self.date_at(1))}</td>\s+'
                                   rf'<td[^>]*>{re.escape(self.date_at(5))}</td>')
-        link = re.search(r'href="([^"]+)"[^>]*>Открыть', entries)
-        assert link is not None
-        snapshot = await self.client.get(link.group(1))
+        (snapshot_url,) = snapshot_links(entries)
+        snapshot = await self.client.get(snapshot_url)
         self.assertEqual(snapshot.status_code, 200)
         self.assertEqual(snapshot.headers["content-type"], "image/jpeg")
         decoded = cv2.imdecode(np.frombuffer(snapshot.content, dtype=np.uint8), cv2.IMREAD_COLOR)
@@ -152,9 +155,7 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
         with patch("plate_reader.journal.time", return_value=now + 30 * 86400 - 1) as clock:
             rows = await client.get("/entries")
             self.assertIn("А123ВС 77", rows.text)
-            link = re.search(r'href="([^"]+)"[^>]*>Открыть', rows.text)
-            assert link is not None
-            snapshot_url = link.group(1)
+            (snapshot_url,) = snapshot_links(rows.text)
             snapshot = await client.get(snapshot_url)
             self.assertEqual(snapshot.status_code, 200)
             self.assertEqual(snapshot.headers["cache-control"], "no-store")
@@ -168,7 +169,7 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
         directory = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(directory / "journal.sqlite3")
         reading = datetime.now().replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
-        since, until = reading - timedelta(minutes=5), reading + timedelta(minutes=5)
+        since, until = reading, reading + timedelta(minutes=5)
         earlier = reading - timedelta(minutes=15)
         later = reading + timedelta(minutes=15)
         journal.append(Recognition("entrance", "Въезд", "А123ВС77", earlier.timestamp(), reading.timestamp(), b"match"))
@@ -185,10 +186,10 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path=path):
                 result = await client.get(path, params=filters)
                 self.assertEqual(result.status_code, 200)
-                self.assertEqual(re.findall(r'<td><span class="plate">([^<]+)</span></td>', result.text), ["А123ВС 77"])
-                link = re.search(r'href="([^"]+)"[^>]*>Открыть', result.text)
-                assert link is not None
-                self.assertEqual((await client.get(link.group(1))).content, b"match")
+                self.assertIn("А123ВС 77", result.text)
+                links = snapshot_links(result.text)
+                self.assertEqual(len(links), 1)
+                self.assertEqual((await client.get(links[0])).content, b"match")
 
     async def test_session_protects_journal_and_logout(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
@@ -243,7 +244,11 @@ class JournalMaintenanceTest(unittest.TestCase):
         journal.append(Recognition("entrance", "Въезд", "А123ВС97", expired_at - 60, now, b"current jpeg"))
 
         stop = Event()
-        with patch.object(stop, "wait", side_effect=[False, True]), patch("plate_reader.journal.time", return_value=now):
+        with (
+            patch.object(stop, "wait", side_effect=[False, True]),
+            patch("plate_reader.__main__.monotonic", side_effect=[0.0, 30.0]),
+            patch("plate_reader.journal.time", return_value=now),
+        ):
             maintenance(journal, [], stop)
 
         with journal.connect() as database:
