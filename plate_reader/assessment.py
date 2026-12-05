@@ -9,9 +9,8 @@ from time import perf_counter
 import cv2
 
 from .config import Camera, Settings
-from .models import RecognitionModels
 from .plates import supported_plate
-from .tracking import PassageReader, Recognition
+from .tracking import PassageReader, Recognition, RecognitionBackend
 
 
 @dataclass(frozen=True)
@@ -45,12 +44,12 @@ def load_labels(path: Path) -> list[ExpectedPassage]:
 def score_passages(expected: list[ExpectedPassage], reads: list[Recognition]) -> dict:
     counts = dict.fromkeys(("correct", "wrong", "missed", "duplicates", "unlabelled"), 0)
     matched_reads: set[int] = set()
-    results: dict[int, tuple[str, str | None]] = {}
+    results: dict[int, tuple[str, Recognition, bool]] = {}
     for passage_index, passage in enumerate(expected):
         for index, read in enumerate(reads):
             if index not in matched_reads and read.plate == passage.plate and passage.contains(read.read_at):
                 matched_reads.add(index)
-                results[passage_index] = ("correct", read.plate)
+                results[passage_index] = ("correct", read, False)
                 counts["correct"] += 1
                 break
 
@@ -58,15 +57,15 @@ def score_passages(expected: list[ExpectedPassage], reads: list[Recognition]) ->
     for index, read in enumerate(reads):
         if index in matched_reads:
             continue
-        if any(result == ("correct", read.plate) and expected[passage].contains(read.read_at)
-               for passage, result in results.items()):
+        if any(result == "correct" and match.plate == read.plate and expected[passage].contains(read.read_at)
+               for passage, (result, match, _) in results.items()):
             kind = "duplicates"
         else:
-            candidates = [i for i, passage in enumerate(expected)
-                          if i not in results and passage.contains(read.read_at)]
+            visible = [i for i, passage in enumerate(expected) if passage.contains(read.read_at)]
+            candidates = [i for i in visible if i not in results]
             if candidates:
                 closest = min(candidates, key=lambda i: abs(read.read_at - (expected[i].start + expected[i].end) / 2))
-                results[closest] = ("wrong", read.plate)
+                results[closest] = ("wrong", read, len(visible) > 1)
                 counts["wrong"] += 1
                 continue
             kind = "unlabelled"
@@ -76,14 +75,16 @@ def score_passages(expected: list[ExpectedPassage], reads: list[Recognition]) ->
     counts["missed"] = len(expected) - len(results)
     passages = []
     for index, item in enumerate(expected):
-        result, read_plate = results.get(index, ("missed", None))
+        result, recognition, needs_review = results.get(index, ("missed", None, False))
         passages.append({"start_s": item.start, "end_s": item.end, "plate": item.plate,
-                         "result": result, "read_plate": read_plate})
+                         "result": result, "read_plate": recognition.plate if recognition else None,
+                         "read_s": round(recognition.read_at, 3) if recognition else None,
+                         "needs_video_review": needs_review})
     return {"counts": counts, "passages": passages, "additional_reads": additional_reads}
 
 
 def assess(video: Path, expected: list[ExpectedPassage], camera: Camera, lighting: str,
-           models: RecognitionModels, settings: Settings) -> dict:
+           models: RecognitionBackend, settings: Settings) -> dict:
     capture = cv2.VideoCapture(str(video), cv2.CAP_FFMPEG)
     reader = PassageReader(camera, models, settings)
     reads: list[Recognition] = []
@@ -119,5 +120,13 @@ def assess(video: Path, expected: list[ExpectedPassage], camera: Camera, lightin
     if not processed:
         raise OSError(f"В видео {video} не удалось прочитать кадры.")
     return {"video": str(video), "camera": camera.id, "lighting": lighting,
+            "labelled_passages": len(expected),
+            "recognition_settings": {
+                "analysis_fps": settings.analysis_fps,
+                "inference_threads": settings.inference_threads,
+                "ocr_confidence": settings.ocr_confidence,
+                "confirmation_frames": settings.confirmation_frames,
+                "occlusion_seconds": settings.occlusion_seconds,
+            },
             "processed_frames": processed, "median_processing_ms": round(1000 * median(image_times), 1),
             **score_passages(expected, reads)}
