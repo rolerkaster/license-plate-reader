@@ -23,6 +23,13 @@ class ExpectedPassage:
         return self.start <= timestamp <= self.end
 
 
+@dataclass(frozen=True)
+class PassageMatch:
+    result: str
+    read: Recognition
+    needs_video_review: bool = False
+
+
 def load_labels(path: Path) -> list[ExpectedPassage]:
     with path.open(encoding="utf-8-sig", newline="") as file:
         rows = csv.DictReader(file)
@@ -44,12 +51,12 @@ def load_labels(path: Path) -> list[ExpectedPassage]:
 def score_passages(expected: list[ExpectedPassage], reads: list[Recognition]) -> dict:
     counts = dict.fromkeys(("correct", "wrong", "missed", "duplicates", "unlabelled"), 0)
     matched_reads: set[int] = set()
-    results: dict[int, tuple[str, Recognition, bool]] = {}
+    results: dict[int, PassageMatch] = {}
     for passage_index, passage in enumerate(expected):
         for index, read in enumerate(reads):
             if index not in matched_reads and read.plate == passage.plate and passage.contains(read.read_at):
                 matched_reads.add(index)
-                results[passage_index] = ("correct", read, False)
+                results[passage_index] = PassageMatch("correct", read)
                 counts["correct"] += 1
                 break
 
@@ -57,29 +64,31 @@ def score_passages(expected: list[ExpectedPassage], reads: list[Recognition]) ->
     for index, read in enumerate(reads):
         if index in matched_reads:
             continue
-        if any(result == "correct" and match.plate == read.plate and expected[passage].contains(read.read_at)
-               for passage, (result, match, _) in results.items()):
+        visible = [i for i, passage in enumerate(expected) if passage.contains(read.read_at)]
+        needs_review = len(visible) > 1
+        if any(results[i].result == "correct" and expected[i].plate == read.plate
+               for i in visible if i in results):
             kind = "duplicates"
         else:
-            visible = [i for i, passage in enumerate(expected) if passage.contains(read.read_at)]
             candidates = [i for i in visible if i not in results]
             if candidates:
                 closest = min(candidates, key=lambda i: abs(read.read_at - (expected[i].start + expected[i].end) / 2))
-                results[closest] = ("wrong", read, len(visible) > 1)
+                results[closest] = PassageMatch("wrong", read, needs_video_review=needs_review)
                 counts["wrong"] += 1
                 continue
             kind = "unlabelled"
         counts[kind] += 1
-        additional_reads.append({"result": kind, "read_s": round(read.read_at, 3), "plate": read.plate})
+        additional_reads.append({"result": kind, "read_s": round(read.read_at, 3), "plate": read.plate,
+                                 "needs_video_review": needs_review})
 
     counts["missed"] = len(expected) - len(results)
     passages = []
     for index, item in enumerate(expected):
-        result, recognition, needs_review = results.get(index, ("missed", None, False))
+        match = results.get(index)
         passages.append({"start_s": item.start, "end_s": item.end, "plate": item.plate,
-                         "result": result, "read_plate": recognition.plate if recognition else None,
-                         "read_s": round(recognition.read_at, 3) if recognition else None,
-                         "needs_video_review": needs_review})
+                         "result": match.result if match else "missed", "read_plate": match.read.plate if match else None,
+                         "read_s": round(match.read.read_at, 3) if match else None,
+                         "needs_video_review": match.needs_video_review if match else False})
     return {"counts": counts, "passages": passages, "additional_reads": additional_reads}
 
 

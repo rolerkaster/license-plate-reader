@@ -42,6 +42,19 @@ class AssessmentTest(unittest.TestCase):
             "read_plate": "Х123МТ97", "read_s": 3.1, "needs_video_review": True,
         })
 
+    def test_additional_read_is_flagged_when_both_visible_passages_are_matched(self):
+        labelled = [ExpectedPassage(1, 4, "А123ВС77"), ExpectedPassage(2, 5, "Х123МТ77")]
+        recognized = [
+            Recognition("gate", "Въезд", plate, None, read_at, b"")
+            for plate, read_at in [("А123ВС77", 2.5), ("Х123МТ77", 3), ("Х123МТ97", 3.1)]
+        ]
+
+        report = score_passages(labelled, recognized)
+
+        self.assertEqual(report["additional_reads"], [
+            {"result": "unlabelled", "read_s": 3.1, "plate": "Х123МТ97", "needs_video_review": True},
+        ])
+
     def test_report_records_sample_size_and_effective_settings(self):
         with TemporaryDirectory() as directory:
             video = Path(directory) / "recording.avi"
