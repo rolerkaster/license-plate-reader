@@ -13,6 +13,7 @@ import uvicorn
 
 from .assessment import assess, load_labels
 from .config import Camera, Settings, load_settings
+from .demo import demo
 from .journal import Journal
 from .models import RecognitionModels
 from .streams import CameraWorker, validate_stream_credentials
@@ -103,6 +104,9 @@ def main() -> None:
     commands.add_parser("init-operator", help="Создать учётную запись оператора")
     live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
     live.add_argument("--port", type=int, default=8080)
+    preview = commands.add_parser("demo", help="Распознать фотографии и открыть временный журнал")
+    preview.add_argument("--photos", type=Path, required=True)
+    preview.add_argument("--port", type=int, default=8081)
     evaluation = commands.add_parser("assess", help="Проверить распознавание на размеченной записи")
     evaluation.add_argument("--video", type=Path, required=True)
     evaluation.add_argument("--labels", type=Path, required=True)
@@ -118,6 +122,9 @@ def main() -> None:
             add_operator(args.data_dir)
         elif args.command == "serve":
             serve(args)
+        elif args.command == "demo":
+            settings = load_settings(args.config) if args.config.is_file() else Settings(cameras=())
+            demo(args.photos, args.port, args.model_dir, settings)
         else:
             assess_file(args)
     except (OSError, ValueError, TypeError, KeyError, DatabaseError, httpx.HTTPError) as error:
