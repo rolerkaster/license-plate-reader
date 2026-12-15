@@ -14,6 +14,14 @@ Copy-Item config.example.json config.json
 
 Подключи VPN. В `config.json` укажи действительные URL ZoneMinder, идентификаторы его мониторов и названия камер. `login_url` указывает на API входа, а `stream_url` на CGI живого MJPEG-потока. Путь до CGI зависит от установки ZoneMinder. [Документация ZoneMinder](https://zoneminder.readthedocs.io/en/stable/api.html#live-streams)
 
+Если сервер доступен напрямую по VPN, а через системный прокси возвращает HTTP 503, добавь адрес ZoneMinder в исключения для текущей сессии PowerShell перед запуском сервиса.
+
+```powershell
+$zone = (Get-Content -Raw -Encoding utf8 config.json | ConvertFrom-Json).zoneminder
+$zoneHost = ([uri]$zone.stream_url).Host
+$env:NO_PROXY = (@($env:NO_PROXY, $zoneHost, 'localhost', '127.0.0.1') | Where-Object { $_ }) -join ','
+```
+
 Если ZoneMinder требует вход, выполни в той же сессии PowerShell команды ниже. Если поток доступен без входа, убери поле `login_url`.
 
 ```powershell
