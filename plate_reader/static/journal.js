@@ -2,7 +2,103 @@ const entries = document.getElementById('entries');
 const refreshError = document.getElementById('refresh-error');
 const cards = new Map(Array.from(document.querySelectorAll('[data-camera]'), card => [card.dataset.camera, card]));
 const page = Number(new URLSearchParams(location.search).get('page')) || 1;
+const preview = document.getElementById('preview');
+const photo = preview.querySelector('.photo');
+const image = photo.querySelector('img');
+const unavailable = photo.querySelector('span');
+const previous = document.getElementById('previous');
+const next = document.getElementById('next');
+const compact = matchMedia('(max-width: 1050px)');
 let lastEntries = null;
+let selectedId = null;
+let autoPreview = true;
+
+function selectRecord(row) {
+  entries.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  row.setAttribute('aria-current', 'true');
+  previous.disabled = !row.previousElementSibling;
+  next.disabled = !row.nextElementSibling;
+  if (row.dataset.id === selectedId) return;
+  selectedId = row.dataset.id;
+  const [plate, camera, appeared, read] = row.cells;
+  preview.querySelector('.plate').textContent = plate.textContent;
+  document.getElementById('camera-name').textContent = camera.textContent;
+  document.getElementById('appeared').textContent = appeared.textContent;
+  document.getElementById('read').textContent = read.textContent;
+  photo.href = row.querySelector('.snapshot').href;
+  unavailable.hidden = true;
+  image.hidden = false;
+  image.src = photo.href;
+  if (!preview.open) {
+    if (compact.matches) preview.showModal();
+    else preview.open = true;
+  }
+}
+
+function closePreview() {
+  entries.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  selectedId = null;
+  preview.close();
+  image.removeAttribute('src');
+  photo.removeAttribute('href');
+}
+
+function syncPreview() {
+  const first = entries.querySelector('tbody tr');
+  if (autoPreview && !compact.matches && first) {
+    selectRecord(first);
+  } else if (selectedId) {
+    const row = entries.querySelector('tr[data-id="' + selectedId + '"]');
+    if (row) selectRecord(row);
+    else closePreview();
+  }
+}
+
+image.addEventListener('error', () => {
+  image.hidden = true;
+  unavailable.hidden = false;
+});
+
+entries.addEventListener('click', event => {
+  const row = event.target.closest('tr[data-id]');
+  if (!row || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  autoPreview = false;
+  selectRecord(row);
+});
+
+function dismiss() {
+  autoPreview = false;
+  closePreview();
+}
+
+preview.querySelector('.close').addEventListener('click', dismiss);
+preview.addEventListener('cancel', dismiss);
+
+function step(direction) {
+  const row = entries.querySelector('[aria-current]');
+  const target = direction === 1 ? row?.nextElementSibling : row?.previousElementSibling;
+  if (!target) return;
+  autoPreview = false;
+  selectRecord(target);
+  if (!compact.matches) target.scrollIntoView({block: 'nearest'});
+}
+
+previous.addEventListener('click', () => step(-1));
+next.addEventListener('click', () => step(1));
+document.addEventListener('keydown', event => {
+  if (!preview.open || event.target.closest('form') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.key === 'Escape') dismiss();
+  if (event.key === 'ArrowLeft') step(-1);
+  if (event.key === 'ArrowRight') step(1);
+});
+
+compact.addEventListener('change', () => {
+  closePreview();
+  autoPreview = true;
+  syncPreview();
+});
+syncPreview();
 
 async function get(path) {
   const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(6000)});
@@ -14,11 +110,15 @@ async function get(path) {
   return response;
 }
 
+function canRefreshEntries() {
+  return !entries.contains(document.activeElement) || document.activeElement.matches('.snapshot');
+}
+
 async function refresh() {
   try {
     if (document.visibilityState === 'visible') {
       const results = [get('/camera-status').then(response => response.json())];
-      if (page <= 1 && !entries.contains(document.activeElement)) {
+      if (page <= 1 && canRefreshEntries()) {
         results.push(get('/entries' + location.search).then(response => response.text()));
       }
       const [cameras, rows] = await Promise.all(results);
@@ -30,9 +130,14 @@ async function refresh() {
         state.textContent = camera.label;
         card.querySelector('.performance').textContent = camera.performance;
       }
-      if (rows !== undefined && rows !== lastEntries && !entries.contains(document.activeElement)) {
+      if (rows !== undefined && rows !== lastEntries && canRefreshEntries()) {
+        const focused = document.activeElement.closest('tr[data-id]')?.dataset.id;
         entries.innerHTML = rows;
         lastEntries = rows;
+        syncPreview();
+        if (focused) {
+          entries.querySelector('tr[data-id="' + focused + '"] .snapshot')?.focus({preventScroll: true});
+        }
       }
       refreshError.hidden = true;
     }

@@ -2,7 +2,13 @@
 {% block body %}
 <header class="top">
   <div class="layout top-content">
-    <h1>Журнал распознанных номеров</h1>
+    <strong class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 10V6h5m14 0h5v4m0 12v4h-5M9 26H4v-4"/>
+        <rect x="4" y="11" width="24" height="10" rx="2"/><path d="M9 16h8m5 0h1"/>
+      </svg>
+      Журнал проездов
+    </strong>
     <form method="post" action="{{ url_for('logout') }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <button class="quiet" type="submit">Выйти</button>
@@ -10,17 +16,20 @@
   </div>
 </header>
 <main class="layout main">
-  <section class="cameras" aria-label="Состояние камер">
-    {% for camera in statuses %}
-    <article class="panel camera" data-camera="{{ camera.id }}">
-      <h2>{{ camera.name }}</h2>
-      <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
-      <small class="performance">{{ camera.performance }}</small>
-    </article>
-    {% endfor %}
-  </section>
+  <div class="heading">
+    <h1>Распознанные номера</h1>
+    <section class="cameras" aria-label="Состояние камер">
+      {% for camera in statuses %}
+      <article class="camera" data-camera="{{ camera.id }}">
+        <h2>{{ camera.name }}</h2>
+        <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
+        <small class="performance">{{ camera.performance }}</small>
+      </article>
+      {% endfor %}
+    </section>
+  </div>
   <form method="get" class="panel filters" action="{{ url_for('index') }}">
-    <label>Номер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
+    <label>Госномер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
     <label>Камера
       <select name="camera">
         <option value="">Все камеры</option>
@@ -33,8 +42,32 @@
     <label>Прочитан до<input type="datetime-local" name="until" value="{{ args.until }}"></label>
     <div class="actions"><button type="submit">Найти</button><a href="{{ url_for('index') }}">Сбросить</a></div>
   </form>
-  <section id="entries" class="panel entries" aria-label="Записи журнала">{% include 'entries.html' %}</section>
   <p id="refresh-error" class="error" role="status" hidden>Не удалось обновить журнал. Повторяем подключение.</p>
+  <div class="workspace">
+    <section id="entries" aria-label="Записи журнала">{% include 'entries.html' %}</section>
+    <dialog id="preview" class="panel" aria-labelledby="preview-title">
+      <div class="section-heading">
+        <h2 id="preview-title">Сверка номера</h2>
+        <button type="button" class="close" aria-label="Закрыть просмотр">×</button>
+      </div>
+      <div aria-live="polite">
+        <p class="plate"></p>
+        <a class="photo" target="_blank" rel="noopener">
+          <img alt="Открыть исходный снимок номера">
+          <span hidden>Снимок недоступен</span>
+        </a>
+        <dl>
+          <div><dt>Камера</dt><dd id="camera-name"></dd></div>
+          <div><dt>Появление</dt><dd id="appeared"></dd></div>
+          <div><dt>Чтение</dt><dd id="read"></dd></div>
+        </dl>
+      </div>
+      <div class="controls">
+        <button id="previous" type="button">← Предыдущая</button>
+        <button id="next" type="button">Следующая →</button>
+      </div>
+    </dialog>
+  </div>
 </main>
 <script src="{{ url_for('static', path='/journal.js') }}" defer></script>
 {% endblock %}

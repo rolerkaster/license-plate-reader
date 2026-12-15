@@ -38,7 +38,7 @@ def page_csrf(page: httpx.Response) -> str:
 
 
 def snapshot_links(page_html: str) -> list[str]:
-    return re.findall(r'href="([^"]+)"[^>]*>Открыть', page_html)
+    return re.findall(r'href="([^"]+/snapshots/[0-9]+\.jpg)"', page_html)
 
 
 async def login_operator(test: unittest.TestCase, client: httpx.AsyncClient) -> None:
@@ -110,6 +110,8 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(entries, rf'{re.escape(self.date_at(1))}</td>\s+'
                                   rf'<td[^>]*>{re.escape(self.date_at(5))}</td>')
         (snapshot_url,) = snapshot_links(entries)
+        self.assertIn(f'src="{snapshot_url}"', entries)
+        self.assertIn('alt="Открыть снимок А123ВС 77"', entries)
         snapshot = await self.client.get(snapshot_url)
         self.assertEqual(snapshot.status_code, 200)
         self.assertEqual(snapshot.headers["content-type"], "image/jpeg")
