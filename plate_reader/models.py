@@ -6,7 +6,7 @@ import cv2
 import httpx
 import numpy as np
 import onnxruntime as ort
-from fast_alpr import ALPR
+from fast_alpr import ALPR, BaseOCR, OcrResult
 
 from .config import Settings
 from .plates import supported_plate
@@ -21,6 +21,78 @@ class PlateReading:
     text: str
     box: Box
     score: float
+
+
+def tilted_single_line(image: np.ndarray) -> bool:
+    height, width = image.shape[:2]
+    if width < 1.25 * height:
+        return False
+
+    # A tilted plate occupies a taller axis-aligned box. Estimate the vertical
+    # rise from long edges before applying the same single-line aspect ratio.
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    lines = cv2.createLineSegmentDetector().detect(gray)[0]
+    if lines is None:
+        return False
+    x1, y1, x2, y2 = lines.reshape(-1, 4).T
+    dx, dy = x2 - x1, y2 - y1
+    long_edges = (abs(dx) > 0.35 * width) & (abs(dy) < abs(dx))
+    if not long_edges.any():
+        return False
+    slope = np.median(dy[long_edges] / dx[long_edges])
+    corrected_height = height - width * abs(slope)
+    return 0.12 * width <= corrected_height <= width / 2.1
+
+
+def confident_reading(result: OcrResult | None, box: Box, threshold: float) -> PlateReading | None:
+    if result is None or not (plate := supported_plate(result.text)):
+        return None
+    score = result.confidence
+    if isinstance(score, list):
+        if len(score) < len(plate):
+            return None
+        score = min(score[:len(plate)])
+    return PlateReading(plate, box, score) if score >= threshold else None
+
+
+def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float) -> PlateReading | None:
+    left, top, right, bottom = box
+    height, width = bottom - top, right - left
+    if width < 24 or height < 6:
+        return None
+    image = frame[top:bottom, left:right]
+    tilted = width < 2.1 * height
+    if tilted and not tilted_single_line(image):
+        return None
+
+    raw = ocr.predict(image)
+    original = confident_reading(raw, box, min_confidence)
+    if original and not tilted:
+        return original
+    if tilted and original is None:
+        return None
+
+    # A tight crop can lose the last region digit. Check the full text with
+    # more vertical context, keeping the detector's original box for tracking.
+    margin = round(height * 0.15)
+    expanded = frame[max(0, top - margin):bottom + margin, left:right]
+    if expanded.shape == image.shape:
+        return None
+    retry = confident_reading(ocr.predict(expanded), box, min_confidence)
+    if retry is None:
+        return None
+    if original:
+        return original if retry.text == original.text else None
+    if raw and supported_plate(raw.text) == retry.text:
+        return retry
+
+    # A changed reading needs independent confirmation on a second crop.
+    dx, dy = round(width * 0.02), round(height * 0.08)
+    wider = frame[max(0, top - dy):bottom + dy, max(0, left - dx):right + dx]
+    if wider.shape in (expanded.shape, image.shape):
+        return None
+    check = confident_reading(ocr.predict(wider), box, min_confidence)
+    return retry if check and check.text == retry.text else None
 
 
 def download_vehicle_model(path: Path) -> None:
@@ -103,19 +175,11 @@ class RecognitionModels:
         left, top = max(0, x1 - margin), max(0, y1 - margin)
         crop = frame[top:min(height, y2 + margin), left:min(width, x2 + margin)]
         readings = []
-        for result in self.plate_model.predict(crop):
-            ocr = result.ocr
-            if ocr is None or not (plate := supported_plate(ocr.text)):
-                continue
-            confidence = ocr.confidence
-            if isinstance(confidence, list):
-                confidence = min(confidence[:len(plate)], default=0) if len(confidence) >= len(plate) else 0
-            if confidence < self.min_confidence:
-                continue
-            box = result.detection.bounding_box
-            start_x, start_y = max(left, left + box.x1), max(top, top + box.y1)
-            end_x, end_y = min(width, left + box.x2), min(height, top + box.y2)
-            plate_width, plate_height = end_x - start_x, end_y - start_y
-            if plate_width >= 24 and plate_height >= 6 and plate_width / plate_height >= 2.1:
-                readings.append(PlateReading(plate, (start_x, start_y, end_x, end_y), confidence))
+        for detection in self.plate_model.detector.predict(crop):
+            box = detection.bounding_box
+            bounds = (left + max(0, box.x1), top + max(0, box.y1),
+                      left + min(crop.shape[1], box.x2), top + min(crop.shape[0], box.y2))
+            reading = read_plate(frame, bounds, self.plate_model.ocr, self.min_confidence)
+            if reading:
+                readings.append(reading)
         return readings
