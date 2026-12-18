@@ -123,3 +123,50 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         await wait_for("/entries", "А123ВС 77</span>", count=2)
         self.assertEqual((await client.get(first)).status_code, 200)
         self.assertEqual([c["state"] for c in (await client.get("/camera-status")).json()], ["live", "live"])
+
+    def test_short_vpn_stall_recovers_on_the_same_connection(self):
+        stop, resume = Event(), Event()
+        connections = []
+
+        class PausingCamera(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                connections.append(1)
+                self.send_response(200)
+                self.end_headers()
+                for value in (20, 200):
+                    jpeg = cv2.imencode(".jpg", np.full((160, 240, 3), value, np.uint8))[1]
+                    self.wfile.write(jpeg.tobytes())
+                    resume.wait(10)
+                stop.wait(10)
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), PausingCamera))
+        Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url=f"http://127.0.0.1:{server.server_port}/zms")
+        worker = CameraWorker(camera, settings, Car(), Journal(directory / "journal.sqlite3"))
+        self.addCleanup(worker.join)
+        self.addCleanup(worker.stop)
+        self.addCleanup(stop.set)
+        self.addCleanup(resume.set)
+        worker.start()
+        for _ in range(100):
+            if worker.preview is not None:
+                break
+            stop.wait(0.02)
+        self.assertIsNotNone(worker.preview)
+        stop.wait(6.3)
+        self.assertIsNone(worker.preview)
+        self.assertEqual(worker.status()["state"], "stalled")
+        resume.set()
+        for _ in range(100):
+            if worker.preview is not None:
+                break
+            stop.wait(0.02)
+        self.assertEqual(worker.status()["state"], "live")
+        self.assertGreater(worker.preview.frame.mean(), 150)
+        self.assertEqual(len(connections), 1)

@@ -25,10 +25,10 @@ log = logging.getLogger(__name__)
 JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
 MAX_JPEG_BYTES = 16 * 1024 * 1024
-STREAM_TIMEOUT = 6
+STALE_AFTER = 6
 
 
-def mjpeg_frames(response: httpx.Response) -> Iterator[np.ndarray]:
+def mjpeg_frames(response: httpx.Response, timeout: int) -> Iterator[np.ndarray]:
     buffer = bytearray()
     last_frame = monotonic()
     for chunk in response.iter_bytes():
@@ -48,12 +48,15 @@ def mjpeg_frames(response: httpx.Response) -> Iterator[np.ndarray]:
             end += len(JPEG_END)
             raw = bytes(buffer[:end])
             del buffer[:end]
-            frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+            try:
+                frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+            except cv2.error:
+                frame = None
             if frame is not None:
                 last_frame = monotonic()
                 yield frame
-        if monotonic() - last_frame > STREAM_TIMEOUT:
-            raise OSError("Нет кадров MJPEG")
+        if monotonic() - last_frame > timeout:
+            raise TimeoutError("Нет кадров MJPEG")
 
 
 def zoneminder_auth(client: httpx.Client, login_url: str | None) -> dict[str, str]:
@@ -77,7 +80,7 @@ def http_frames(camera: Camera, settings: Settings) -> Generator[np.ndarray, Non
     if settings.stream_url is None:
         raise ValueError("Не настроен URL потока ZoneMinder")
     # ZoneMinder is reached via VPN. Keep SSL_CERT_FILE usable without proxy settings.
-    with httpx.Client(timeout=httpx.Timeout(STREAM_TIMEOUT, connect=5), follow_redirects=False,
+    with httpx.Client(timeout=httpx.Timeout(settings.stream_timeout_seconds, connect=8), follow_redirects=False,
                       trust_env=settings.use_proxy, verify=ssl.create_default_context()) as client:
         params = {"mode": "jpeg", "monitor": str(camera.monitor),
                   "maxfps": str(max(settings.preview_fps, ceil(settings.analysis_fps))), "buffer": "0"}
@@ -88,12 +91,12 @@ def http_frames(camera: Camera, settings: Settings) -> Generator[np.ndarray, Non
             response.raise_for_status()
             if response.status_code != 200:
                 raise OSError("Неожиданный ответ на запрос потока ZoneMinder")
-            yield from mjpeg_frames(response)
+            yield from mjpeg_frames(response, settings.stream_timeout_seconds)
 
 
-def rtsp_frames(url: str) -> Generator[np.ndarray, None, None]:
+def rtsp_frames(url: str, timeout: int) -> Generator[np.ndarray, None, None]:
     capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
-                                                   cv2.CAP_PROP_READ_TIMEOUT_MSEC, STREAM_TIMEOUT * 1000])
+                                                   cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout * 1000])
     try:
         if not capture.isOpened():
             raise OSError("Не удалось открыть RTSP-поток")
@@ -133,6 +136,10 @@ def stream_error(error: Exception) -> str:
         return "Нет связи с ZoneMinder. Проверьте VPN и адрес сервера."
     if isinstance(error, httpx.TimeoutException):
         return "Истекло время ожидания ответа ZoneMinder."
+    if isinstance(error, TimeoutError):
+        return "Поток не содержит читаемых кадров MJPEG."
+    if isinstance(error, (httpx.RemoteProtocolError, httpx.ReadError)):
+        return "Соединение с ZoneMinder прервано."
     return "Не удалось получить видеопоток."
 
 
@@ -149,6 +156,7 @@ class CameraWorker:
         self.state = "connecting"
         self.problem = ""
         self.last_frame_at = 0.0
+        self.reconnects = 0
         self.preview_at: deque[float] = deque(maxlen=600)
         self.overlay_time = 0.0
         self.processed_at: deque[float] = deque(maxlen=2000)
@@ -168,16 +176,17 @@ class CameraWorker:
     def join(self) -> None:
         for thread in self.threads:
             if thread.ident is not None:
-                thread.join(timeout=STREAM_TIMEOUT + 1)
+                thread.join(timeout=STALE_AFTER + 1)
 
     def capture(self) -> None:
         generation, backoff = 0, 1
         while not self.stop_event.is_set():
             generation += 1
+            connected_at = None
             next_preview = 0.0
             interval = 1 / self.settings.preview_fps
             problem = "Поток прерван."
-            frames = (rtsp_frames(environ[self.camera.rtsp_env]) if self.camera.rtsp_env
+            frames = (rtsp_frames(environ[self.camera.rtsp_env], self.settings.stream_timeout_seconds) if self.camera.rtsp_env
                       else http_frames(self.camera, self.settings))
             try:
                 for image in frames:
@@ -185,7 +194,8 @@ class CameraWorker:
                         return
                     received_tick = monotonic()
                     with self.changed_frame:
-                        if self.state != "live":
+                        if connected_at is None:
+                            connected_at = received_tick
                             log.info("%s · поток доступен · %d×%d", self.camera.name, image.shape[1], image.shape[0])
                             self.problem = ""
                         self.latest = Frame(image, time(), received_tick, generation)
@@ -200,10 +210,11 @@ class CameraWorker:
                         self.last_frame_at = received_tick
                         self.state = "live"
                         self.changed_frame.notify_all()
-                    backoff = 1
+                    if received_tick - connected_at >= 10:
+                        backoff = 1
             except (OSError, TypeError, ValueError, httpx.HTTPError, cv2.error) as error:
                 problem = stream_error(error)
-                log.info("%s · %s (%s)", self.camera.name, problem, type(error).__name__)
+
             finally:
                 frames.close()
                 with self.changed_frame:
@@ -212,8 +223,14 @@ class CameraWorker:
                     self.preview_at.clear()
                     self.processed_at.clear()
                     self.state = "reconnecting"
+                    if not self.stop_event.is_set():
+                        self.reconnects += 1
                     self.problem = problem
                     self.changed_frame.notify_all()
+            if self.stop_event.is_set():
+                break
+            log.warning("%s · %s Повтор через %d с · сбоев %d",
+                        self.camera.name, problem, backoff, self.reconnects)
             self.stop_event.wait(backoff)
             backoff = min(backoff * 2, 15)
 
@@ -236,7 +253,7 @@ class CameraWorker:
                 break
             if frame is None:
                 continue
-            if frame.connection != connection or frame.received_tick - last_tick > STREAM_TIMEOUT:
+            if frame.connection != connection or frame.received_tick - last_tick > STALE_AFTER:
                 self.reader.reset()
                 next_tick = 0.0
             last_tick, connection = frame.received_tick, frame.connection
@@ -278,15 +295,17 @@ class CameraWorker:
                     lambda: self._preview is None or self._preview.tag != previous or self.stop_event.is_set(),
                     timeout=1,
                 )
-            if monotonic() - self.last_frame_at > STREAM_TIMEOUT:
+            if monotonic() - self.last_frame_at > STALE_AFTER:
                 return None
             return self._preview
 
     def status(self) -> dict:
         now = monotonic()
         with self.changed_frame:
-            state = "reconnecting" if self.state == "live" and now - self.last_frame_at > STREAM_TIMEOUT else self.state
-            problem = self.problem
+            state = "stalled" if self.state == "live" and now - self.last_frame_at > STALE_AFTER else self.state
+            problem = "Нет свежего кадра. Ждём продолжения потока." if state == "stalled" else self.problem
+            reconnects = self.reconnects
+
             def rate(ticks):
                 recent = [tick for tick in ticks if tick >= now - 5]
                 if len(recent) < 2:
@@ -295,10 +314,10 @@ class CameraWorker:
 
             preview_rate, analysis_rate = rate(self.preview_at), rate(self.processed_at)
             delay = median(self.delays) if self.delays else None
-        labels = {"live": "Поток доступен", "connecting": "Подключение", "reconnecting": "Переподключение"}
+        labels = {"stalled": "Задержка видео", "live": "Поток доступен", "connecting": "Подключение", "reconnecting": "Переподключение"}
         performance = (f"Видео {preview_rate:.1f} кадр/с · анализ {analysis_rate:.1f} кадр/с"
                        if state == "live" else "")
         if delay is not None and performance:
             performance += f" · обработка кадра {delay * 1000:.0f} мс"
         return {"id": self.camera.id, "name": self.camera.name, "state": state,
-                "label": labels[state], "performance": problem or performance}
+                "reconnects": reconnects, "label": labels[state], "performance": problem or performance}

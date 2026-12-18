@@ -24,8 +24,11 @@ class Settings:
     occlusion_seconds: float = 1.5
     use_proxy: bool = False
     preview_fps: int = 20
+    stream_timeout_seconds: int = 15
 
     def __post_init__(self):
+        if type(self.stream_timeout_seconds) is not int or not 6 <= self.stream_timeout_seconds <= 60:
+            raise ValueError("stream_timeout_seconds должен быть целым числом от 6 до 60.")
         if type(self.preview_fps) is not int or not 1 <= self.preview_fps <= 30:
             raise ValueError("preview_fps должен быть целым числом от 1 до 30.")
         if not isinstance(self.use_proxy, bool):
