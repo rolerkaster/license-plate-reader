@@ -11,7 +11,10 @@ import numpy as np
 from plate_reader.config import Settings
 from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
+from plate_reader.proposals import sign_windows
+from plate_reader.uploads import frame_readings
 from plate_reader.web import Operator, create_app
+from scripts.make_upload_samples import example
 
 
 class CloseUp:
@@ -27,6 +30,57 @@ class CloseUp:
 
 def events(response):
     return [json.loads(line) for line in response.text.splitlines()]
+
+
+class WidePhotoTest(unittest.TestCase):
+    def test_extra_windows_are_bounded_and_do_not_bypass_the_ocr_threshold(self):
+        image = np.tile(cv2.resize(example(), (400, 225)), (3, 5, 1))
+        windows = sign_windows(image)
+        self.assertGreater(len(windows), 0)
+        self.assertLessEqual(len(windows), 4)
+        self.assertEqual(frame_readings(image, CloseUp(), .99), [])
+        self.assertEqual(sign_windows(np.full_like(image, 125)), [])
+
+    def test_tilted_and_low_contrast_signs_are_in_the_search_area(self):
+        rotation = cv2.getRotationMatrix2D((480, 270), 16, 1)
+        for car in (cv2.warpAffine(example(), rotation, (960, 540)),
+                    cv2.convertScaleAbs(example(), alpha=.32, beta=130)):
+            image = np.full((1520, 2688, 3), 40, np.uint8)
+            image[840:1065, 1700:2100] = cv2.resize(car, (400, 225), interpolation=cv2.INTER_AREA)
+            windows = sign_windows(image)
+            self.assertTrue(any(x < 1820 and y < 945 and r > 1990 and b > 1020 for x, y, r, b in windows))
+
+    def test_detected_nearby_car_does_not_hide_another_distant_sign(self):
+        image = np.full((1520, 2688, 3), 40, np.uint8)
+        image[840:1065, 1700:2100] = cv2.resize(example(), (400, 225), interpolation=cv2.INTER_AREA)
+        nearby = PlateReading("Х456МТ196", (300, 490, 620, 560), .96)
+        distant = PlateReading("А323ВС77", (1800, 957, 2000, 1006), .98)
+
+        class Road(CloseUp):
+            def readings(self, frame, vehicle):
+                x, _, right, _ = vehicle
+                if right - x == 2688:
+                    return [nearby]
+                if right - x <= 600 and x <= 1800 and right >= 2000:
+                    return [distant]
+                return []
+
+        self.assertCountEqual(frame_readings(image, Road(), .9), [nearby, distant])
+
+    def test_small_sign_gets_a_second_chance_at_original_resolution(self):
+        image = np.full((1520, 2688, 3), 40, np.uint8)
+        image[840:1065, 1700:2100] = cv2.resize(example(), (400, 225), interpolation=cv2.INTER_AREA)
+        plate = PlateReading("А323ВС77", (1800, 957, 2000, 1006), .98)
+
+        class DistantPlate(CloseUp):
+            def readings(self, frame, vehicle):
+                x, y, right, bottom = vehicle
+                if (right - x <= 600 and x <= 1800 and right >= 2000 and y <= 957
+                        and bottom >= 1006 and frame[960, 1810, 0] > 220):
+                    return [plate]
+                return []
+
+        self.assertEqual(frame_readings(image, DistantPlate(), .9), [plate])
 
 
 class UploadTest(unittest.IsolatedAsyncioTestCase):

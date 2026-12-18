@@ -15,6 +15,7 @@ from plate_reader.config import Settings
 from plate_reader.models import OCR_MODELS, RecognitionModels
 from plate_reader.plates import LATIN, normalize
 from plate_reader.tracking import RecognitionBackend
+from plate_reader.uploads import frame_readings
 from scripts.make_upload_samples import example
 
 SCENARIOS = ("clear", "low", "tilt", "night", "blur", "jpeg")
@@ -47,18 +48,29 @@ def examples(seed: int, count: int) -> Iterator[tuple[str, str, np.ndarray]]:
         yield normalize(text), scene, cv2.imdecode(jpeg, cv2.IMREAD_COLOR)
 
 
-def benchmark(models: RecognitionBackend, seed: int, count: int) -> dict:
+def benchmark(models: RecognitionBackend, seed: int, count: int, *, wide: bool = False) -> dict:
     by_scene = {key: dict.fromkeys(("correct", "wrong", "missed"), 0) for key in SCENARIOS}
     times = []
+    positions = Random(seed)
+    threshold = Settings(cameras=()).ocr_confidence
     for expected, scene, image in examples(seed, count):
+        if wide:
+            height, width = image.shape[:2]
+            canvas = np.full((1520, 2688, 3), 40, np.uint8)
+            x, y = positions.randint(0, 2688 - width), positions.randint(0, 1520 - height)
+            canvas[y:y + height, x:x + width] = image
+            image = canvas
         start = perf_counter()
-        reads = models.readings(image, (0, 0, image.shape[1], image.shape[0]))
+        if wide:
+            reads = frame_readings(image, models, threshold)
+        else:
+            reads = models.readings(image, (0, 0, image.shape[1], image.shape[0]))
         times.append(1000 * (perf_counter() - start))
         found = {reading.text for reading in reads}
         outcome = "correct" if found == {expected} else "wrong" if found else "missed"
         by_scene[scene][outcome] += 1
     totals = {key: sum(stats[key] for stats in by_scene.values()) for key in ("correct", "wrong", "missed")}
-    return {"synthetic": True, "seed": seed, "samples": count, "counts": totals, "scenarios": by_scene,
+    return {"synthetic": True, "seed": seed, "wide": wide, "samples": count, "counts": totals, "scenarios": by_scene,
             "median_ms": round(median(times), 1), "mean_ms": round(sum(times) / count, 1)}
 
 
@@ -66,6 +78,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Сравнить OCR на синтетических табличках без доступа к камерам.")
     parser.add_argument("--ocr", choices=OCR_MODELS, default="global")
     parser.add_argument("--rectify", action="store_true")
+    parser.add_argument("--wide", action="store_true", help="Проверить поиск на широких снимках 2688 × 1520")
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--count", type=int, default=96)
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
@@ -74,7 +87,7 @@ def main() -> None:
         parser.error("--count должен быть положительным")
     settings = Settings(cameras=())
     models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
-    report = benchmark(models, args.seed, args.count)
+    report = benchmark(models, args.seed, args.count, wide=args.wide)
     report.update(ocr=args.ocr, rectify=args.rectify, confidence=models.min_confidence,
                   inference_threads=settings.inference_threads, opencv=cv2.__version__)
     print(json.dumps(report, indent=2))

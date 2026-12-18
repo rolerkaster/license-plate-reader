@@ -64,6 +64,17 @@ class PlateReadingTest(unittest.TestCase):
         fast = CropOCR({(40, 200): self.clear, (52, 200): self.clear})
         self.assertIsNone(read_plate(self.frame, self.box, CropOCR({}), 0.99, fast_ocr=fast))
 
+    def test_repeated_disagreement_about_the_region_blocks_a_single_specialist_answer(self):
+        plausible = OcrResult("X519HY196", [0.99] * 6 + [0.84, 0.86, 0.99])
+        fast = CropOCR({(40, 200): plausible, (52, 200): plausible})
+        disputed = CropOCR({(40, 200): OcrResult("X519HY496", 0.91)})
+        self.assertIsNone(read_plate(self.frame, self.box, disputed, 0.75, fast_ocr=fast))
+        # A weak vote can veto a different region, but cannot provide a reading.
+        self.assertIsNone(read_plate(self.frame, self.box, CropOCR({}), 0.75, fast_ocr=fast))
+        reliable = CropOCR({(40, 200): OcrResult("X519HY196", 0.96)})
+        self.assertEqual(read_plate(self.frame, self.box, reliable, 0.75, fast_ocr=fast),
+                         PlateReading("Х519НУ196", self.box, 0.96))
+
     def test_hybrid_does_not_promote_a_lone_uncertain_specialist_reading(self):
         specialist = CropOCR({(40, 200): OcrResult("A123BC19", 0.82)})
         self.assertIsNone(read_plate(self.frame, self.box, specialist, 0.75, fast_ocr=CropOCR({})))

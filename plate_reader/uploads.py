@@ -12,8 +12,9 @@ import numpy as np
 from .config import Settings
 from .plates import PLATE, display_plate
 from .preview import Preview
+from .proposals import sign_windows
 from .reading import Box, PlateReading
-from .tracking import RecognitionBackend, overlap
+from .tracking import RecognitionBackend, overlap, plate_center_in_box
 from .video import video_frames
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -51,8 +52,18 @@ def frame_readings(image: np.ndarray, models: RecognitionBackend, threshold: flo
     # A close-up may show the plate but too little of the vehicle for YOLOX.
     height, width = image.shape[:2]
     boxes = dict.fromkeys([*models.vehicles(image), (0, 0, width, height)])
-    readings = [r for box in boxes for r in models.readings(image, box)
-                if r.score >= threshold and PLATE.fullmatch(r.text)]
+    readings = []
+
+    def search(box: Box) -> None:
+        readings.extend(r for r in models.readings(image, box)
+                        if r.score >= threshold and PLATE.fullmatch(r.text))
+
+    for box in boxes:
+        search(box)
+    if max(width, height) >= 1200:
+        for box in sign_windows(image):
+            if box not in boxes and not any(plate_center_in_box(r, box) for r in readings):
+                search(box)
     best: dict[str, PlateReading] = {}
     for reading in readings:
         # A vehicle crop and the full scene can disagree on the same physical

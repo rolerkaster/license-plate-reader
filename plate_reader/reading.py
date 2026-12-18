@@ -1,5 +1,6 @@
 """Confidence checks and image preprocessing for a detected Russian plate."""
 
+from collections import Counter
 from dataclasses import dataclass
 
 import cv2
@@ -11,6 +12,7 @@ from .plates import supported_plate
 
 Box = tuple[int, int, int, int]
 HYBRID_CONFIDENCE = 0.90
+REGION_WARNING_CONFIDENCE = 0.80
 
 
 @dataclass(frozen=True)
@@ -77,7 +79,7 @@ def plate_crops(frame: np.ndarray, box: Box) -> tuple[np.ndarray, np.ndarray, np
 
 
 def consensus(crops: tuple[np.ndarray, ...], box: Box, ocr: BaseOCR,
-              threshold: float, *, enhance: bool) -> PlateReading | None:
+              threshold: float, alternatives: Counter[str], *, enhance: bool) -> PlateReading | None:
     """Each distinct crop can give at most one vote, regardless of filtering."""
     distinct = {crop.shape: crop for crop in crops}
     if len(distinct) < 2:
@@ -88,8 +90,12 @@ def consensus(crops: tuple[np.ndarray, ...], box: Box, ocr: BaseOCR,
             image = enhance_crop(crop) if adjust else crop
             if image is None:
                 continue
-            result = confident_reading(ocr.predict(image), box, threshold)
+            result = confident_reading(ocr.predict(image), box, REGION_WARNING_CONFIDENCE)
             if result:
+                # Weaker evidence can only flag a conflict on the fallback path.
+                alternatives[result.text] += 1
+                if result.score < threshold:
+                    continue
                 if any(v.text != result.text for v in votes.values()):
                     return None
                 votes[shape] = result
@@ -112,24 +118,31 @@ def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
                 min_confidence: float, aligned: np.ndarray | None) -> PlateReading | None:
     """Try independent CCT crops first and reserve the large CPU model for harder signs."""
     threshold = max(min_confidence, HYBRID_CONFIDENCE)
+    alternatives: Counter[str] = Counter()
     crops = plate_crops(frame, box)
     height, width = crops[0].shape[:2]
     if width >= 2.1 * height:
-        reading = consensus(crops, box, fast, threshold, enhance=True)
+        reading = consensus(crops, box, fast, threshold, alternatives, enhance=True)
         if reading:
             return reading
     if aligned is not None:
         corrected = (aligned,
                      cv2.copyMakeBorder(aligned, 2, 2, 2, 2, cv2.BORDER_REPLICATE),
                      cv2.copyMakeBorder(aligned, 8, 8, 4, 4, cv2.BORDER_REPLICATE))
-        reading = consensus(corrected, box, fast, threshold, enhance=False)
+        reading = consensus(corrected, box, fast, threshold, alternatives, enhance=False)
         if reading:
             return reading
         if width < 2.7 * height:
             return read_aligned(aligned, box, specialist, threshold)
     if width < 2.1 * height:
         return None
-    return confident_reading(specialist.predict(crops[0]), box, threshold)
+    result = confident_reading(specialist.predict(crops[0]), box, threshold)
+    # Do not let a single reading override repeated evidence for a different
+    # region. A truncated fast reading cannot veto a longer specialist answer.
+    if result and any(count >= 2 and text[:6] == result.text[:6] and text != result.text
+                      and len(text) >= len(result.text) for text, count in alternatives.items()):
+        return None
+    return result
 
 
 def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float,
