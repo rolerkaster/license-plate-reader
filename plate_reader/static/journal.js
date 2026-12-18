@@ -202,7 +202,7 @@ function showFrames(img) {
       message.textContent = 'Не удалось получить кадр';
     }
     if (tag && ['done', 'error'].includes(state.dataset.state)) return;
-    setTimeout(requestFrame, !tag ? 750 : playback ? 250 : 0);
+    setTimeout(requestFrame, !tag ? 750 : 0);
   }
   requestFrame();
 }

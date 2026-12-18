@@ -23,8 +23,11 @@ class Settings:
     confirmation_frames: int = 2
     occlusion_seconds: float = 1.5
     use_proxy: bool = False
+    preview_fps: int = 20
 
     def __post_init__(self):
+        if type(self.preview_fps) is not int or not 1 <= self.preview_fps <= 30:
+            raise ValueError("preview_fps должен быть целым числом от 1 до 30.")
         if not isinstance(self.use_proxy, bool):
             raise TypeError("Для zoneminder.use_proxy укажите true или false.")
         if not 0 < self.analysis_fps <= 30 or not 1 <= self.inference_threads <= 32:

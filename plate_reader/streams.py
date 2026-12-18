@@ -3,6 +3,7 @@ import ssl
 from collections import deque
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
+from math import ceil
 from os import environ
 from sqlite3 import Error as DatabaseError
 from statistics import median
@@ -79,7 +80,7 @@ def http_frames(camera: Camera, settings: Settings) -> Generator[np.ndarray, Non
     with httpx.Client(timeout=httpx.Timeout(STREAM_TIMEOUT, connect=5), follow_redirects=False,
                       trust_env=settings.use_proxy, verify=ssl.create_default_context()) as client:
         params = {"mode": "jpeg", "monitor": str(camera.monitor),
-                  "maxfps": str(max(1, round(settings.analysis_fps))), "buffer": "0"}
+                  "maxfps": str(max(settings.preview_fps, ceil(settings.analysis_fps))), "buffer": "0"}
         params.update(zoneminder_auth(client, settings.login_url))
         url = httpx.URL(settings.stream_url)
         url = url.copy_with(params=[*url.params.multi_items(), *params.items()])
@@ -148,6 +149,8 @@ class CameraWorker:
         self.state = "connecting"
         self.problem = ""
         self.last_frame_at = 0.0
+        self.preview_at: deque[float] = deque(maxlen=600)
+        self.overlay_time = 0.0
         self.processed_at: deque[float] = deque(maxlen=2000)
         self.delays: deque[float] = deque(maxlen=50)
         self.threads = [Thread(target=self.capture, daemon=True, name=f"capture-{camera.id}"),
@@ -171,6 +174,8 @@ class CameraWorker:
         generation, backoff = 0, 1
         while not self.stop_event.is_set():
             generation += 1
+            next_preview = 0.0
+            interval = 1 / self.settings.preview_fps
             problem = "Поток прерван."
             frames = (rtsp_frames(environ[self.camera.rtsp_env]) if self.camera.rtsp_env
                       else http_frames(self.camera, self.settings))
@@ -184,6 +189,14 @@ class CameraWorker:
                             log.info("%s · поток доступен · %d×%d", self.camera.name, image.shape[1], image.shape[0])
                             self.problem = ""
                         self.latest = Frame(image, time(), received_tick, generation)
+                        if received_tick >= next_preview:
+                            # Reuse only recent annotations at the same resolution.
+                            previous = self._preview
+                            keep = (previous is not None and previous.frame.shape == image.shape
+                                    and received_tick - self.overlay_time <= 0.4)
+                            self._preview = Preview(image, previous.vehicles if keep else ())
+                            self.preview_at.append(received_tick)
+                            next_preview = max(next_preview + interval, received_tick + interval * 0.5)
                         self.last_frame_at = received_tick
                         self.state = "live"
                         self.changed_frame.notify_all()
@@ -196,6 +209,8 @@ class CameraWorker:
                 with self.changed_frame:
                     self.latest = None
                     self._preview = None
+                    self.preview_at.clear()
+                    self.processed_at.clear()
                     self.state = "reconnecting"
                     self.problem = problem
                     self.changed_frame.notify_all()
@@ -213,17 +228,19 @@ class CameraWorker:
             return self.latest if self.changed_frame.wait_for(ready, timeout=1) else None
 
     def recognize(self) -> None:
-        last_tick, connection = 0.0, 0
+        last_tick, next_tick, connection = 0.0, 0.0, 0
         interval = 1 / self.settings.analysis_fps
         while not self.stop_event.is_set():
-            frame = self.wait_for_frame(connection, last_tick + interval * 0.9)
+            frame = self.wait_for_frame(connection, next_tick)
             if self.stop_event.is_set():
                 break
             if frame is None:
                 continue
             if frame.connection != connection or frame.received_tick - last_tick > STREAM_TIMEOUT:
                 self.reader.reset()
+                next_tick = 0.0
             last_tick, connection = frame.received_tick, frame.connection
+            next_tick = max(next_tick + interval, last_tick + interval * 0.5)
             try:
                 found = self.reader.process(frame.image, frame.received_tick, frame.received_at,
                                             time, self.journal.append)
@@ -231,7 +248,6 @@ class CameraWorker:
                 log.exception("Ошибка обработки кадра камеры %s", self.camera.id)
                 with self.changed_frame:
                     if self.latest and self.latest.connection == frame.connection:
-                        self._preview = Preview(frame.image)
                         self.problem = "Ошибка распознавания. Повторяем обработку."
                         self.changed_frame.notify_all()
                 self.stop_event.wait(1)
@@ -239,7 +255,12 @@ class CameraWorker:
             processed = monotonic()
             with self.changed_frame:
                 if self.latest and self.latest.connection == frame.connection:
-                    self._preview = Preview.capture(frame.image, self.reader)
+                    if (self._preview is not None and self._preview.frame.shape == frame.image.shape
+                            and self.last_frame_at - last_tick <= 0.4):
+                        self.overlay_time = last_tick
+                        annotated = Preview.capture(self._preview.frame, self.reader)
+                        if annotated.vehicles != self._preview.vehicles:
+                            self._preview = annotated
                     self.problem = ""
                     self.changed_frame.notify_all()
                 self.processed_at.append(processed)
@@ -266,11 +287,17 @@ class CameraWorker:
         with self.changed_frame:
             state = "reconnecting" if self.state == "live" and now - self.last_frame_at > STREAM_TIMEOUT else self.state
             problem = self.problem
-            recent = [tick for tick in self.processed_at if tick >= now - 20]
+            def rate(ticks):
+                recent = [tick for tick in ticks if tick >= now - 5]
+                if len(recent) < 2:
+                    return 0.0
+                return (len(recent) - 1) / max(0.001, recent[-1] - recent[0])
+
+            preview_rate, analysis_rate = rate(self.preview_at), rate(self.processed_at)
             delay = median(self.delays) if self.delays else None
         labels = {"live": "Поток доступен", "connecting": "Подключение", "reconnecting": "Переподключение"}
-        rate = (len(recent) - 1) / max(0.001, recent[-1] - recent[0]) if len(recent) >= 2 else 0
-        performance = f"{rate:.1f} кадр/с" if state == "live" else ""
+        performance = (f"Видео {preview_rate:.1f} кадр/с · анализ {analysis_rate:.1f} кадр/с"
+                       if state == "live" else "")
         if delay is not None and performance:
             performance += f" · обработка кадра {delay * 1000:.0f} мс"
         return {"id": self.camera.id, "name": self.camera.name, "state": state,

@@ -38,6 +38,15 @@ class VideoDemoTest(unittest.IsolatedAsyncioTestCase):
         self.playing = Event()
         self.settings = Settings(cameras=(), analysis_fps=10)
 
+    def test_preview_includes_frames_between_analysis_samples(self):
+        settings = Settings(cameras=(), analysis_fps=2)
+        player = self.enterContext(VideoPlayer(self.video, 1, settings, Car(), self.journal, self.playing))
+        self.playing.set()
+        player.thread.join(timeout=3)
+        self.assertEqual(player.status()["state"], "done")
+        self.assertAlmostEqual(player.preview.frame.mean(), 160, delta=3)
+        self.assertEqual(self.journal.search(Search())[0], [])
+
     def test_bad_file_fails_before_demo_starts(self):
         self.video.write_bytes(b"broken")
         with self.assertRaises(OSError):

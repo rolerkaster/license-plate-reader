@@ -29,13 +29,22 @@ class Car:
 class LiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_live_feeds_recover_independently_and_publish_confirmed_plates(self):
         stop, outage = Event(), Event()
+        allow_analysis = Event()
+        requested_rates = set()
+
+        class SlowCar(Car):
+            def vehicles(self, frame):
+                allow_analysis.wait(6)
+                return super().vehicles(frame)
 
         class ZoneMinder(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
-                first = parse_qs(urlsplit(self.path).query)["monitor"] == ["1"]
+                query = parse_qs(urlsplit(self.path).query)
+                requested_rates.add(query["maxfps"][0])
+                first = query["monitor"] == ["1"]
                 if first and outage.is_set():
                     self.send_error(503)
                     return
@@ -53,14 +62,15 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         directory = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(directory / "journal.sqlite3")
         cameras = (Camera("a", "Въезд", 1), Camera("b", "Выезд", 2))
-        settings = Settings(cameras=cameras, analysis_fps=20,
+        settings = Settings(cameras=cameras, analysis_fps=6,
                             stream_url=f"http://127.0.0.1:{server.server_port}/zms?token=private")
-        workers = {c.id: CameraWorker(c, settings, Car(), journal) for c in cameras}
+        workers = {c.id: CameraWorker(c, settings, SlowCar(), journal) for c in cameras}
         for worker in workers.values():
             self.addCleanup(worker.join)
             self.addCleanup(worker.stop)
             worker.start()
         self.addCleanup(stop.set)
+        self.addCleanup(allow_analysis.set)
         operator, password = Operator.temporary()
         app = create_app(journal, operator, lambda: [w.status() for w in workers.values()], previews=workers)
         client = await self.enterAsyncContext(httpx.AsyncClient(
@@ -81,6 +91,14 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0.05)
                 return result
 
+        await wait_for("/camera-status", '"state":"live"', count=2)
+        # Video must advance even when both recognition threads are busy.
+        initial = await client.get(first)
+        self.assertEqual(initial.status_code, 200)
+        fresh = await client.get(first, headers={"If-None-Match": initial.headers["etag"]})
+        self.assertEqual(fresh.status_code, 200)
+        self.assertEqual(requested_rates, {"20"})
+        allow_analysis.set()
         await wait_for("/entries", "А123ВС 77")
         entries = await wait_for("/entries", "Х456МТ 196")
         self.assertEqual(entries.text.count('class="plate"'), 2)

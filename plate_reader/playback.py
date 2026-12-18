@@ -2,14 +2,14 @@
 
 import logging
 from pathlib import Path
-from threading import Event, Thread
+from threading import Condition, Event, Thread
 from time import monotonic, time
 
 from .config import Camera, Settings
 from .journal import Journal
 from .preview import Preview
 from .tracking import PassageReader, RecognitionBackend
-from .video import video_frames
+from .video import playback_frames
 
 log = logging.getLogger(__name__)
 
@@ -23,8 +23,9 @@ class VideoPlayer:
         self.playing = playing
         self.stop = Event()
         self.thread = Thread(target=self.run, name=self.camera.id)
-        self.frames = video_frames(path, settings.analysis_fps)
-        self.offset, frame = next(self.frames)
+        self.changed = Condition()
+        self.frames = playback_frames(path, settings.analysis_fps, settings.preview_fps)
+        self.offset, frame, _ = next(self.frames)
         self.preview = Preview(frame)
         self.count = 0
         self.state = "ready"
@@ -38,7 +39,11 @@ class VideoPlayer:
         self.thread.join()
 
     def wait_preview(self, previous: str | None) -> Preview:
-        return self.preview
+        with self.changed:
+            if previous:
+                self.changed.wait_for(lambda: self.preview.tag != previous or self.state in ("done", "error"),
+                                      timeout=0.5)
+            return self.preview
 
     def status(self) -> dict:
         state = self.state
@@ -61,19 +66,24 @@ class VideoPlayer:
             self.frames.close()
 
     def process(self) -> None:
-        offset, frame = self.offset, self.preview.frame
+        offset, frame, analyze = self.offset, self.preview.frame, True
+        last_analysis = -1.0
         while not self.stop.is_set():
             if not self.playing.wait(0.1):
                 continue
             self.state = "playing"
             started = monotonic()
-            self.count += self.reader.process(frame, offset, time(), time, self.journal.append)
-            self.preview = Preview.capture(frame, self.reader)
-            self.offset = offset
+            if analyze:
+                self.count += self.reader.process(frame, offset, time(), time, self.journal.append)
+                last_analysis = offset
+            with self.changed:
+                self.preview = Preview.capture(frame, self.reader) if offset - last_analysis <= 0.4 else Preview(frame)
+                self.offset = offset
+                self.changed.notify_all()
             following = next(self.frames, None)
             if following is None:
                 self.state = "done"
                 return
-            offset, frame = following
+            offset, frame, analyze = following
             # Slow inference stretches playback instead of skipping evidence.
             self.stop.wait(max(0, offset - self.offset - (monotonic() - started)))
