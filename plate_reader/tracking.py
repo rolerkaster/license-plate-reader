@@ -12,6 +12,8 @@ from .config import Camera, Settings
 from .models import Box, PlateReading
 from .plates import PLATE
 
+STATIONARY_OVERLAP = 0.85
+
 
 class RecognitionBackend(Protocol):
     def vehicles(self, frame: np.ndarray) -> list[Box]: ...
@@ -48,6 +50,7 @@ class Track:
     velocity: tuple[float, float] = (0, 0)
     candidate: Candidate | None = None
     recorded: bool = False
+    before_gap: tuple[Box, str] | None = None
 
     def update(self, box: Box, frame_time: float) -> None:
         delta = max(0.001, frame_time - self.last_seen)
@@ -56,6 +59,8 @@ class Track:
         self.velocity = ((x - old_x) / delta, (y - old_y) / delta)
         self.box = box
         self.last_seen = frame_time
+        if self.before_gap and overlap(self.before_gap[0], box) < STATIONARY_OVERLAP:
+            self.before_gap = None
 
     def leaving(self, width: int, height: int) -> bool:
         x1, y1, x2, y2 = self.box
@@ -183,6 +188,7 @@ class PassageReader:
     def reset(self) -> None:
         self.tracker = PassageTracker(self.settings.occlusion_seconds)
         self.visible: list[Track] = []
+        self.previous_time: float | None = None
 
     def process(self, frame: np.ndarray, frame_time: float, appeared_at: float,
                 read_clock: Callable[[], float], save: Callable[[Recognition], None]) -> int:
@@ -201,11 +207,22 @@ class PassageReader:
                 return None
             return max(matching, key=lambda match: match.score)
 
+        # A break in sampling is different from observing an empty road. On the
+        # same connection only, remember stationary cars for re-confirmation.
+        before_gap = []
+        if self.previous_time is not None and frame_time - self.previous_time > self.settings.occlusion_seconds:
+            if frame_time - self.previous_time <= self.settings.stream_timeout_seconds:
+                before_gap = [(t.box, t.candidate.text) for t in self.visible if t.recorded and t.candidate]
+            self.reset()
+        self.previous_time = frame_time
         self.visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, read_plate)
         saved = 0
         for track in self.visible:
             if track.recorded:
                 continue
+            matches = [item for item in before_gap if overlap(item[0], track.box) >= STATIONARY_OVERLAP]
+            if len(matches) == 1:
+                track.before_gap = matches[0]
             reading = read_plate(track.box)
             if reading is None:
                 continue
@@ -223,6 +240,9 @@ class PassageReader:
             candidate.count += 1
             candidate.last_seen = frame_time
             if candidate.count >= self.settings.confirmation_frames:
+                if track.before_gap and candidate.text == track.before_gap[1]:
+                    track.recorded = True
+                    continue
                 save(Recognition(self.camera.id, self.camera.name, candidate.text, track.appeared_at,
                                  read_clock(), candidate.snapshot))
                 track.recorded = True

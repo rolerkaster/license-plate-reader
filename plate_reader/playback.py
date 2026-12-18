@@ -25,7 +25,7 @@ class VideoPlayer:
         self.thread = Thread(target=self.run, name=self.camera.id)
         self.changed = Condition()
         self.frames = playback_frames(path, settings.analysis_fps, settings.preview_fps)
-        self.offset, frame, _ = next(self.frames)
+        self.offset, frame, self.analyze_first = next(self.frames)
         self.preview = Preview(frame)
         self.count = 0
         self.state = "ready"
@@ -66,7 +66,7 @@ class VideoPlayer:
             self.frames.close()
 
     def process(self) -> None:
-        offset, frame, analyze = self.offset, self.preview.frame, True
+        offset, frame, analyze = self.offset, self.preview.frame, self.analyze_first
         last_analysis = -1.0
         while not self.stop.is_set():
             if not self.playing.wait(0.1):
@@ -77,7 +77,8 @@ class VideoPlayer:
                 self.count += self.reader.process(frame, offset, time(), time, self.journal.append)
                 last_analysis = offset
             with self.changed:
-                self.preview = Preview.capture(frame, self.reader) if offset - last_analysis <= 0.4 else Preview(frame)
+                labels = Preview.annotations(self.reader) if offset - last_analysis <= 0.4 else ()
+                self.preview = Preview(frame, labels)
                 self.offset = offset
                 self.changed.notify_all()
             following = next(self.frames, None)

@@ -64,6 +64,34 @@ class PassageTest(unittest.TestCase):
         self.assertEqual((row.camera_id, row.camera_name, row.plate, row.appeared_at, row.read_at),
                          ("entrance", "Въезд", "А123ВС77", 100.25, 100.625))
 
+    def test_stationary_plate_reconfirmed_in_place_after_a_stream_stall_is_not_duplicated(self):
+        self.process(0, {CAR: CAR_PLATE})
+        self.process(0.25, {CAR: CAR_PLATE})
+        # No frames at all for seven seconds on the same connection.
+        self.process(7.25, {CAR: None})
+        self.process(7.5, {CAR: CAR_PLATE})
+        self.process(7.75, {CAR: CAR_PLATE})
+        self.assertEqual([row.plate for row in self.observations], ["А123ВС77"])
+
+    def test_new_car_in_the_same_position_after_a_stall_is_a_new_passage(self):
+        replacement = PlateReading("Х456МТ196", CAR_PLATE.box, 0.97)
+        self.process(0, {CAR: CAR_PLATE})
+        self.process(0.25, {CAR: CAR_PLATE})
+        self.process(7, {CAR: replacement})
+        self.process(7.25, {CAR: replacement})
+        self.assertEqual([(row.plate, row.appeared_at) for row in self.observations],
+                         [("А123ВС77", None), ("Х456МТ196", None)])
+
+    def test_seen_empty_road_or_new_connection_does_not_hide_a_returning_car(self):
+        for start in (0, 7, 14):
+            if start == 7:
+                self.process(5, {})
+            if start == 14:
+                self.readers["entrance"].reset()
+            self.process(start, {CAR: CAR_PLATE})
+            self.process(start + 0.25, {CAR: CAR_PLATE})
+        self.assertEqual([row.plate for row in self.observations], ["А123ВС77"] * 3)
+
     def test_occluding_truck_and_car_each_have_their_own_passage(self):
         self.process(0, {})
         self.process(0.25, {CAR: CAR_PLATE})

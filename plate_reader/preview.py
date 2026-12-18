@@ -13,6 +13,7 @@ from .tracking import PassageReader
 
 TO_LATIN = str.maketrans(CYRILLIC, LATIN)
 Quality = Literal["source", "hd", "economy"]
+Annotations = tuple[tuple[Box, str], ...]
 # Bounding box and JPEG quality when the source needs encoding.
 PROFILES = {"hd": (1920, 1080, 92), "economy": (960, 540, 84)}
 
@@ -20,18 +21,18 @@ PROFILES = {"hd": (1920, 1080, 92), "economy": (960, 540, 84)}
 @dataclass(frozen=True)
 class Preview:
     frame: np.ndarray
-    vehicles: tuple[tuple[Box, str], ...] = ()
+    vehicles: Annotations = ()
     source_jpeg: bytes | None = None
     tag: str = field(default_factory=lambda: f'"{monotonic_ns()}"', init=False)
     _encoded: dict[tuple[Quality, bool], bytes] = field(default_factory=dict, init=False,
                                                       repr=False, compare=False)
 
-    @classmethod
-    def capture(cls, frame: np.ndarray, reader: PassageReader, source_jpeg: bytes | None = None) -> "Preview":
-        return cls(frame, tuple(
+    @staticmethod
+    def annotations(reader: PassageReader) -> Annotations:
+        return tuple(
             (track.box, track.candidate.text if track.recorded and track.candidate else "")
             for track in reader.visible
-        ), source_jpeg)
+        )
 
     def jpeg(self, quality: Quality = "hd", *, overlay: bool = True) -> bytes:
         annotate = overlay and bool(self.vehicles)

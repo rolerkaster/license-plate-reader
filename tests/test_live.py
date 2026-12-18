@@ -4,6 +4,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
@@ -13,7 +14,7 @@ import numpy as np
 from plate_reader.config import Camera, Settings
 from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
-from plate_reader.streams import CameraWorker
+from plate_reader.streams import CameraWorker, mjpeg_frames
 from plate_reader.web import Operator, create_app
 
 
@@ -26,7 +27,135 @@ class Car:
         return [PlateReading(plate, (30, 100, 210, 140), 0.95)]
 
 
+class StreamTest(unittest.TestCase):
+    def test_fragmented_jpeg_markers_and_coalesced_frames_preserve_the_originals(self):
+        first, second = [cv2.imencode(".jpg", np.full((150, 300, 3), c, np.uint8))[1].tobytes()
+                         for c in (20, 200)]
+
+        class Chunks(httpx.SyncByteStream):
+            def __iter__(self):
+                yield b"--frame\r\n" + first[:1]
+                yield first[1:20]
+                yield first[20:-1]
+                yield first[-1:] + b"\r\n--frame\r\n" + second
+
+        frames = list(mjpeg_frames(httpx.Response(200, stream=Chunks()), 15))
+        self.assertEqual([frame.jpeg for frame in frames], [first, second])
+        self.assertEqual([round(frame.image.mean()) for frame in frames], [20, 200])
+
+    def test_jpeg_limit_also_applies_when_the_final_chunk_completes_the_image(self):
+        jpeg = cv2.imencode(".jpg", np.zeros((160, 240, 3), np.uint8))[1].tobytes()
+        with patch("plate_reader.streams.MAX_JPEG_BYTES", len(jpeg) - 1), self.assertRaises(OSError):
+            list(mjpeg_frames(httpx.Response(200, content=jpeg), 15))
+
+
 class LiveTest(unittest.IsolatedAsyncioTestCase):
+    def test_slow_preview_does_not_show_a_vehicle_from_a_future_analysis(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), preview_fps=1, stream_url="http://example.test/stream")
+        observed, stop = Event(), Event()
+        clock = 100
+
+        class AppearingCar(Car):
+            def vehicles(self, frame):
+                if not frame.any():
+                    observed.set()
+                    return []
+                return super().vehicles(frame)
+
+        class Frames(httpx.SyncByteStream):
+            def __iter__(self):
+                nonlocal clock
+                yield cv2.imencode(".jpg", np.zeros((160, 240, 3), np.uint8))[1].tobytes()
+                observed.wait(1)
+                clock += 0.45
+                yield cv2.imencode(".jpg", np.full((160, 240, 3), 180, np.uint8))[1].tobytes()
+                stop.wait(3)
+
+        worker = CameraWorker(camera, settings, AppearingCar(), Journal(folder / "journal.sqlite3"))
+        with (
+            patch("httpx.HTTPTransport.handle_request", return_value=httpx.Response(200, stream=Frames())),
+            patch("plate_reader.streams.monotonic", side_effect=lambda: clock),
+        ):
+            worker.start()
+            try:
+                for _ in range(100):
+                    if worker.status()["analysis_fps"] > 0:
+                        break
+                    stop.wait(0.01)
+                self.assertGreater(worker.status()["analysis_fps"], 0)
+                self.assertFalse(worker.preview.frame.any())
+                self.assertFalse(worker.preview.vehicles)
+            finally:
+                worker.stop()
+                stop.set()
+                worker.join()
+
+    def test_rates_fall_while_the_stream_is_silent(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url="http://example.test/stream")
+        worker = CameraWorker(camera, settings, Car(), Journal(folder / "journal.sqlite3"))
+        jpeg = cv2.imencode(".jpg", np.zeros((160, 240, 3), np.uint8))[1].tobytes()
+        statuses = []
+        clock = 100
+
+        class Frames(httpx.SyncByteStream):
+            def __iter__(self):
+                nonlocal clock
+                yield jpeg
+                clock += 0.051
+                yield jpeg
+                statuses.append(worker.status())
+                clock += 4.8
+                statuses.append(worker.status())
+                worker.stop()
+
+        with (
+            patch("httpx.HTTPTransport.handle_request", return_value=httpx.Response(200, stream=Frames())),
+            patch("plate_reader.streams.monotonic", side_effect=lambda: clock),
+        ):
+            worker.capture()
+        for rate in ("input_fps", "preview_fps"):
+            self.assertGreater(statuses[0][rate], 19)
+            self.assertLess(statuses[1][rate], 1)
+
+    def test_backoff_requires_continuous_frames_to_reset(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url="http://example.test/stream")
+        worker = CameraWorker(camera, settings, Car(), Journal(folder / "journal.sqlite3"))
+        jpeg = cv2.imencode(".jpg", np.zeros((160, 240, 3), np.uint8))[1].tobytes()
+        delays = []
+        clock = 100
+
+        class Frames(httpx.SyncByteStream):
+            def __iter__(self):
+                nonlocal clock
+                yield jpeg
+                for interval in ([12] if len(delays) == 2 else [2] * 5):
+                    clock += interval
+                    yield jpeg
+
+        def reconnect(delay):
+            nonlocal clock
+            delays.append(delay)
+            clock += delay
+            if len(delays) == 4:
+                worker.stop()
+
+        with (
+            patch("httpx.HTTPTransport.handle_request", side_effect=[
+                httpx.Response(503), httpx.Response(503),
+                httpx.Response(200, stream=Frames()), httpx.Response(200, stream=Frames()),
+            ]),
+            patch("plate_reader.streams.monotonic", side_effect=lambda: clock),
+            patch.object(worker.stop_event, "wait", side_effect=reconnect),
+        ):
+            worker.capture()
+        self.assertEqual(delays, [1, 2, 4, 1])
+
     async def test_live_feeds_recover_independently_and_publish_confirmed_plates(self):
         stop, outage = Event(), Event()
         allow_analysis = Event()

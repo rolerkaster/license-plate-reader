@@ -19,7 +19,7 @@ import numpy as np
 from .config import Camera, Settings
 from .journal import Journal
 from .models import RecognitionModels
-from .preview import Preview
+from .preview import Annotations, Preview
 from .tracking import PassageReader
 
 log = logging.getLogger(__name__)
@@ -27,6 +27,7 @@ JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
 MAX_JPEG_BYTES = 16 * 1024 * 1024
 STALE_AFTER = 6
+MAX_OVERLAY_AGE = 0.4
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class CameraImage:
 def mjpeg_frames(response: httpx.Response, timeout: int) -> Iterator[CameraImage]:
     buffer = bytearray()
     last_frame = monotonic()
+    search_from = 2
     for chunk in response.iter_bytes():
         buffer.extend(chunk)
         while buffer:
@@ -47,14 +49,17 @@ def mjpeg_frames(response: httpx.Response, timeout: int) -> Iterator[CameraImage
                 break
             if start:
                 del buffer[:start]
-            end = buffer.find(JPEG_END, 2)
+            end = buffer.find(JPEG_END, search_from)
+            length = len(buffer) if end == -1 else end + len(JPEG_END)
+            if length > MAX_JPEG_BYTES:
+                raise OSError("Слишком большой кадр MJPEG")
             if end == -1:
-                if len(buffer) > MAX_JPEG_BYTES:
-                    raise OSError("Слишком большой кадр MJPEG")
+                # Only the last byte can start an end marker in the next chunk.
+                search_from = max(2, len(buffer) - 1)
                 break
-            end += len(JPEG_END)
-            raw = bytes(buffer[:end])
-            del buffer[:end]
+            search_from = 2
+            raw = bytes(memoryview(buffer)[:length])
+            del buffer[:length]
             try:
                 frame = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
             except cv2.error:
@@ -135,6 +140,18 @@ class Frame:
     connection: int
 
 
+@dataclass(frozen=True)
+class Overlay:
+    tick: float
+    shape: tuple[int, ...]
+    vehicles: Annotations
+
+    def for_frame(self, tick: float, image: np.ndarray) -> Annotations:
+        if self.shape == image.shape and 0 <= tick - self.tick <= MAX_OVERLAY_AGE:
+            return self.vehicles
+        return ()
+
+
 def stream_error(error: Exception) -> str:
     # Never send exception messages, URLs or API responses to the browser or log.
     if isinstance(error, httpx.HTTPStatusError):
@@ -167,7 +184,7 @@ class CameraWorker:
         self.last_failure = ""
         self.received_at: deque[float] = deque(maxlen=600)
         self.preview_at: deque[float] = deque(maxlen=600)
-        self.overlay_time = 0.0
+        self.overlay: Overlay | None = None
         self.processed_at: deque[float] = deque(maxlen=2000)
         self.delays: deque[float] = deque(maxlen=50)
         self.threads = [Thread(target=self.capture, daemon=True, name=f"capture-{camera.id}"),
@@ -191,7 +208,7 @@ class CameraWorker:
         generation, backoff = 0, 1
         while not self.stop_event.is_set():
             generation += 1
-            connected_at = None
+            stable_since = None
             next_preview = 0.0
             interval = 1 / self.settings.preview_fps
             problem = "Поток прерван."
@@ -205,24 +222,22 @@ class CameraWorker:
                     image = captured.image
                     received_tick = monotonic()
                     with self.changed_frame:
-                        if connected_at is None:
-                            connected_at = received_tick
+                        if stable_since is None:
                             log.info("%s · поток доступен · %d×%d", self.camera.name, image.shape[1], image.shape[0])
                             self.problem = ""
+                        if stable_since is None or received_tick - self.last_frame_at > STALE_AFTER:
+                            stable_since = received_tick
                         self.latest = Frame(image, time(), received_tick, generation)
                         self.received_at.append(received_tick)
                         if received_tick >= next_preview:
-                            # Reuse only recent annotations at the same resolution.
-                            previous = self._preview
-                            keep = (previous is not None and previous.frame.shape == image.shape
-                                    and received_tick - self.overlay_time <= 0.4)
-                            self._preview = Preview(image, previous.vehicles if keep else (), captured.jpeg)
+                            labels = self.overlay.for_frame(received_tick, image) if self.overlay else ()
+                            self._preview = Preview(image, labels, captured.jpeg)
                             self.preview_at.append(received_tick)
                             next_preview = max(next_preview + interval, received_tick + interval * 0.5)
                         self.last_frame_at = received_tick
                         self.state = "live"
                         self.changed_frame.notify_all()
-                    if received_tick - connected_at >= 10:
+                    if received_tick - stable_since >= 10:
                         backoff = 1
             except (OSError, TypeError, ValueError, httpx.HTTPError, cv2.error) as error:
                 problem = stream_error(error)
@@ -231,6 +246,7 @@ class CameraWorker:
                 with self.changed_frame:
                     self.latest = None
                     self._preview = None
+                    self.overlay = None
                     self.received_at.clear()
                     self.preview_at.clear()
                     self.processed_at.clear()
@@ -266,7 +282,7 @@ class CameraWorker:
                 break
             if frame is None:
                 continue
-            if frame.connection != connection or frame.received_tick - last_tick > STALE_AFTER:
+            if frame.connection != connection:
                 self.reader.reset()
                 next_tick = 0.0
             last_tick, connection = frame.received_tick, frame.connection
@@ -285,12 +301,12 @@ class CameraWorker:
             processed = monotonic()
             with self.changed_frame:
                 if self.latest and self.latest.connection == frame.connection:
-                    if (self._preview is not None and self._preview.frame.shape == frame.image.shape
-                            and self.last_frame_at - last_tick <= 0.4):
-                        self.overlay_time = last_tick
-                        annotated = Preview.capture(self._preview.frame, self.reader, self._preview.source_jpeg)
-                        if annotated.vehicles != self._preview.vehicles:
-                            self._preview = annotated
+                    self.overlay = Overlay(last_tick, frame.image.shape, Preview.annotations(self.reader))
+                    preview = self._preview
+                    if preview is not None and self.preview_at[-1] >= last_tick:
+                        labels = self.overlay.for_frame(self.preview_at[-1], preview.frame)
+                        if labels != preview.vehicles:
+                            self._preview = Preview(preview.frame, labels, preview.source_jpeg)
                     self.problem = ""
                     self.changed_frame.notify_all()
                     self.processed_at.append(processed)
@@ -319,7 +335,11 @@ class CameraWorker:
             recent = [tick for tick in ticks if tick >= now - 5]
             if len(recent) < 2:
                 return 0.0
-            return round((len(recent) - 1) / max(0.001, recent[-1] - recent[0]), 1)
+            # Include a long wait after the last sample, without penalising a
+            # healthy stream for the fraction of a frame still in progress.
+            between_frames = (len(recent) - 1) / max(0.001, recent[-1] - recent[0])
+            over_window = len(recent) / max(0.001, now - recent[0])
+            return round(min(between_frames, over_window), 1)
 
         with self.changed_frame:
             state = "stalled" if self.state == "live" and now - self.last_frame_at > STALE_AFTER else self.state
