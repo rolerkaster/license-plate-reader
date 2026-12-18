@@ -182,6 +182,7 @@ class PassageReader:
 
     def reset(self) -> None:
         self.tracker = PassageTracker(self.settings.occlusion_seconds)
+        self.visible: list[Track] = []
 
     def process(self, frame: np.ndarray, frame_time: float, appeared_at: float,
                 read_clock: Callable[[], float], save: Callable[[Recognition], None]) -> int:
@@ -200,9 +201,9 @@ class PassageReader:
                 return None
             return max(matching, key=lambda match: match.score)
 
-        visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, read_plate)
+        self.visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, read_plate)
         saved = 0
-        for track in visible:
+        for track in self.visible:
             if track.recorded:
                 continue
             reading = read_plate(track.box)

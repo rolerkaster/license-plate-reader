@@ -100,13 +100,13 @@ compact.addEventListener('change', () => {
 });
 syncPreview();
 
-async function get(path) {
-  const response = await fetch(path, {cache: 'no-store', signal: AbortSignal.timeout(6000)});
+async function get(path, headers = {}) {
+  const response = await fetch(path, {headers, cache: 'no-store', signal: AbortSignal.timeout(6000)});
   if (response.redirected) {
     location.assign(response.url);
     throw new Error('Сеанс завершён');
   }
-  if (!response.ok) throw new Error('Журнал недоступен');
+  if (!response.ok && response.status !== 304) throw new Error('Журнал недоступен');
   return response;
 }
 
@@ -122,6 +122,7 @@ async function refresh() {
         results.push(get('/entries' + location.search).then(response => response.text()));
       }
       const [cameras, rows] = await Promise.all(results);
+      updatePlayback(cameras);
       for (const camera of cameras) {
         const card = cards.get(camera.id);
         if (!card) continue;
@@ -144,8 +145,66 @@ async function refresh() {
   } catch (error) {
     refreshError.hidden = false;
   } finally {
-    setTimeout(refresh, 2000);
+    setTimeout(refresh, document.getElementById("playback") ? 650 : 2000);
   }
 }
 
-setTimeout(refresh, 2000);
+setTimeout(refresh, document.getElementById("playback") ? 650 : 2000);
+
+const playback = document.querySelector('#playback button');
+function updatePlayback(cameras) {
+  if (!playback) return;
+  const finished = cameras.every(camera => ['done', 'error'].includes(camera.state));
+  playback.disabled = finished;
+  if (finished) playback.textContent = 'Обработка завершена';
+  else if (cameras.some(camera => camera.state === 'paused')) playback.textContent = 'Продолжить';
+}
+
+function showFrames(img) {
+  const card = img.closest('.camera');
+  const state = card.querySelector('.state');
+  const message = card.querySelector('.feed span');
+  const expand = card.querySelector('.expand');
+  if (document.fullscreenEnabled) {
+    expand.hidden = false;
+    expand.onclick = () => document.fullscreenElement ? document.exitFullscreen() : card.requestFullscreen();
+    card.onfullscreenchange = () => {
+      expand.title = document.fullscreenElement ? 'Выйти из полноэкранного режима' : 'На весь экран';
+      expand.setAttribute('aria-label', expand.title + ' · ' + card.querySelector('h2').textContent);
+    };
+  }
+  let tag;
+  async function requestFrame() {
+    if (document.hidden) {
+      setTimeout(requestFrame, 500);
+      return;
+    }
+    try {
+      const response = await get(img.dataset.src, tag ? {'If-None-Match': tag} : {});
+      if (response.status === 204) {
+        img.hidden = true;
+        tag = null;
+        message.textContent = state.dataset.state === 'reconnecting' ? 'Поток прерван' : 'Ожидание кадра';
+      } else if (response.status === 200) {
+        const url = URL.createObjectURL(await response.blob());
+        try {
+          img.src = url;
+          await img.decode();
+          img.hidden = false;
+          tag = response.headers.get('ETag');
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+    } catch {
+      img.hidden = true;
+      tag = null;
+      message.textContent = 'Не удалось получить кадр';
+    }
+    if (tag && ['done', 'error'].includes(state.dataset.state)) return;
+    setTimeout(requestFrame, !tag ? 750 : playback ? 250 : 0);
+  }
+  requestFrame();
+}
+
+document.querySelectorAll('.feed img').forEach(showFrames);

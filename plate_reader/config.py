@@ -22,8 +22,11 @@ class Settings:
     ocr_confidence: float = 0.75
     confirmation_frames: int = 2
     occlusion_seconds: float = 1.5
+    use_proxy: bool = False
 
     def __post_init__(self):
+        if not isinstance(self.use_proxy, bool):
+            raise TypeError("Для zoneminder.use_proxy укажите true или false.")
         if not 0 < self.analysis_fps <= 30 or not 1 <= self.inference_threads <= 32:
             raise ValueError("Проверьте analysis_fps (0–30) и inference_threads (1–32).")
         if not 0 < self.ocr_confidence <= 1 or not 1 <= self.confirmation_frames <= 10:

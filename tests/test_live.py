@@ -1,0 +1,107 @@
+import asyncio
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from urllib.parse import parse_qs, urlsplit
+
+import cv2
+import httpx
+import numpy as np
+
+from plate_reader.config import Camera, Settings
+from plate_reader.journal import Journal
+from plate_reader.models import PlateReading
+from plate_reader.streams import CameraWorker
+from plate_reader.web import Operator, create_app
+
+
+class Car:
+    def vehicles(self, frame):
+        return [(10, 30, 230, 150)]
+
+    def readings(self, frame, vehicle):
+        plate = "А123ВС77" if frame[0, 0, 0] < 128 else "Х456МТ196"
+        return [PlateReading(plate, (30, 100, 210, 140), 0.95)]
+
+
+class LiveTest(unittest.IsolatedAsyncioTestCase):
+    async def test_live_feeds_recover_independently_and_publish_confirmed_plates(self):
+        stop, outage = Event(), Event()
+
+        class ZoneMinder(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                first = parse_qs(urlsplit(self.path).query)["monitor"] == ["1"]
+                if first and outage.is_set():
+                    self.send_error(503)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.end_headers()
+                frame = np.full((160, 240, 3), 60 if first else 170, np.uint8)
+                jpeg = cv2.imencode(".jpg", frame)[1].tobytes()
+                while not stop.wait(0.06) and not (first and outage.is_set()):
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
+
+        server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), ZoneMinder))
+        Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(server.shutdown)
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        journal = Journal(directory / "journal.sqlite3")
+        cameras = (Camera("a", "Въезд", 1), Camera("b", "Выезд", 2))
+        settings = Settings(cameras=cameras, analysis_fps=20,
+                            stream_url=f"http://127.0.0.1:{server.server_port}/zms?token=private")
+        workers = {c.id: CameraWorker(c, settings, Car(), journal) for c in cameras}
+        for worker in workers.values():
+            self.addCleanup(worker.join)
+            self.addCleanup(worker.stop)
+            worker.start()
+        self.addCleanup(stop.set)
+        operator, password = Operator.temporary()
+        app = create_app(journal, operator, lambda: [w.status() for w in workers.values()], previews=workers)
+        client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://127.0.0.1"))
+        first, second = "/frame.jpg?camera=a", "/frame.jpg?camera=b"
+        self.assertEqual((await client.get(first)).status_code, 302)
+        login = await client.get("/login")
+        csrf = login.text.split('name="csrf" value="')[1].split('"')[0]
+        await client.post("/login", data={"username": "operator", "password": password, "csrf": csrf})
+        page = await client.get("/")
+        self.assertNotIn("private", page.text)
+        self.assertIn(first, page.text)
+        self.assertIn(second, page.text)
+
+        async def wait_for(path, text, count=1):
+            async with asyncio.timeout(7):
+                while (result := await client.get(path)).text.count(text) < count:
+                    await asyncio.sleep(0.05)
+                return result
+
+        await wait_for("/entries", "А123ВС 77")
+        entries = await wait_for("/entries", "Х456МТ 196")
+        self.assertEqual(entries.text.count('class="plate"'), 2)
+        for url in (first, second):
+            result = await client.get(url)
+            self.assertEqual(result.headers["content-type"], "image/jpeg")
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            image = cv2.imdecode(np.frombuffer(result.content, np.uint8), cv2.IMREAD_COLOR)
+            self.assertGreater(int(image[30, 120, 1]), int(image[30, 120, 2]) + 60)
+            tag = result.headers["etag"]
+            fresh = await client.get(url, headers={"If-None-Match": tag})
+            self.assertEqual(fresh.status_code, 200)
+            self.assertNotEqual(fresh.headers["etag"], tag)
+
+        outage.set()
+        status = await wait_for("/camera-status", "HTTP 503")
+        self.assertNotIn("private", status.text)
+        self.assertEqual([c["state"] for c in status.json()], ["reconnecting", "live"])
+        self.assertEqual((await client.get(first)).status_code, 204)
+        self.assertEqual((await client.get(second)).status_code, 200)
+        outage.clear()
+        await wait_for("/entries", "А123ВС 77</span>", count=2)
+        self.assertEqual((await client.get(first)).status_code, 200)
+        self.assertEqual([c["state"] for c in (await client.get("/camera-status")).json()], ["live", "live"])

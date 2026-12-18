@@ -1,9 +1,11 @@
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from threading import Event
+from typing import Protocol
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -18,6 +20,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from .journal import Journal, Search
 from .plates import display_plate, normalize
+from .preview import Preview
 
 WEB_DIR = Path(__file__).resolve().parent
 MAX_FORM_BYTES = 16_384
@@ -27,6 +30,11 @@ MAX_FORM_BYTES = 16_384
 class Operator:
     password_hash: str
     secret_key: str
+
+    @classmethod
+    def temporary(cls) -> tuple["Operator", str]:
+        password = secrets.token_urlsafe(12)
+        return cls(generate_password_hash(password), secrets.token_hex(32)), password
 
     @classmethod
     def create(cls, path: Path, password: str) -> None:
@@ -78,14 +86,19 @@ class JournalHeadersMiddleware:
                     headers["Cache-Control"] = "no-store"
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["Content-Security-Policy"] = (
-                    "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+                    "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
                 )
             await send(message)
 
         await self.app(scope, receive, send_with_headers if scope["type"] == "http" else send)
 
 
-def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]]) -> FastAPI:
+class PreviewSource(Protocol):
+    def wait_preview(self, previous: str | None) -> Preview | None: ...
+
+
+def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]], *,
+               previews: Mapping[str, PreviewSource] | None = None, playing: Event | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, redirect_slashes=False, max_body_size=MAX_FORM_BYTES)
     app.add_middleware(SessionMiddleware, secret_key=operator.secret_key, same_site="strict", max_age=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"], www_redirect=False)
@@ -150,7 +163,9 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         return templates.TemplateResponse(
             request, "index.html",
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
-             "cameras": cameras, "statuses": camera_status, "csrf": csrf_token(request)},
+             "cameras": cameras, "statuses": camera_status, "csrf": csrf_token(request),
+             "has_previews": bool(previews), "video": playing is not None,
+             "playing": playing is not None and playing.is_set()},
         )
 
     @protected.api_route("/entries", methods=["GET", "HEAD"], response_class=HTMLResponse)
@@ -164,6 +179,33 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
     @protected.api_route("/camera-status", methods=["GET", "HEAD"])
     def camera_status() -> list[dict]:
         return statuses()
+
+    @protected.get("/frame.jpg")
+    def frame(request: Request, camera: str) -> Response:
+        source = previews.get(camera) if previews else None
+        if source is None:
+            raise HTTPException(404)
+        previous = request.headers.get("if-none-match")
+        current = source.wait_preview(previous)
+        if current is None:
+            return Response(status_code=204)
+        headers = {"ETag": current.tag}
+        if current.tag == previous:
+            return Response(status_code=304, headers=headers)
+        return Response(current.jpeg(), media_type="image/jpeg", headers=headers)
+
+    @protected.post("/playback")
+    async def playback(request: Request) -> RedirectResponse:
+        if playing is None:
+            raise HTTPException(404)
+        form = await checked_form(request)
+        if form.get("action") == "play":
+            playing.set()
+        elif form.get("action") == "pause":
+            playing.clear()
+        else:
+            raise HTTPException(400)
+        return redirect_to("index")
 
     @protected.api_route("/snapshots/{record_id:int}.jpg", methods=["GET", "HEAD"])
     def snapshot(record_id: int) -> Response:

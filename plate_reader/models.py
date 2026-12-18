@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from hashlib import file_digest
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -9,7 +10,9 @@ import onnxruntime as ort
 from fast_alpr import ALPR, BaseOCR, OcrResult
 
 from .config import Settings
+from .perspective import rectify_plate
 from .plates import supported_plate
+from .russian_ocr import MODEL_SHA256, MODEL_URL, RussianOCR
 
 Box = tuple[int, int, int, int]
 YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
@@ -55,11 +58,29 @@ def confident_reading(result: OcrResult | None, box: Box, threshold: float) -> P
     return PlateReading(plate, box, score) if score >= threshold else None
 
 
-def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float) -> PlateReading | None:
+def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float,
+               *, rectify: bool = False) -> PlateReading | None:
     left, top, right, bottom = box
     height, width = bottom - top, right - left
     if width < 24 or height < 6:
         return None
+    reading = read_original(frame, box, ocr, min_confidence)
+    if reading or not rectify:
+        return reading
+
+    aligned = rectify_plate(frame[top:bottom, left:right])
+    if aligned is None:
+        return None
+    first = confident_reading(ocr.predict(aligned[4:-4, 4:-4]), box, min_confidence)
+    if not first:
+        return None
+    check = confident_reading(ocr.predict(aligned), box, min_confidence)
+    return first if check and first.text == check.text else None
+
+
+def read_original(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float) -> PlateReading | None:
+    left, top, right, bottom = box
+    height, width = bottom - top, right - left
     image = frame[top:bottom, left:right]
     tilted = width < 2.1 * height
     if tilted and not tilted_single_line(image):
@@ -95,14 +116,21 @@ def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float)
     return retry if check and check.text == retry.text else None
 
 
-def download_vehicle_model(path: Path) -> None:
+def download_model(path: Path, url: str, sha256: str | None = None) -> None:
+    def verify(file_path: Path) -> None:
+        if sha256:
+            with file_path.open("rb") as source:
+                if file_digest(source, "sha256").hexdigest() != sha256:
+                    raise ValueError(f"Контрольная сумма модели {path.name} не совпадает.")
+
     if path.exists():
+        verify(path)
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=path.parent, delete=False) as file:
         temporary = Path(file.name)
         try:
-            with httpx.stream("GET", YOLOX_URL, follow_redirects=True,
+            with httpx.stream("GET", url, follow_redirects=True,
                               timeout=httpx.Timeout(30, connect=10)) as response:
                 response.raise_for_status()
                 for chunk in response.iter_bytes():
@@ -112,13 +140,15 @@ def download_vehicle_model(path: Path) -> None:
             temporary.unlink(missing_ok=True)
             raise
     try:
+        verify(temporary)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
 
 
 class RecognitionModels:
-    def __init__(self, model_dir: Path, settings: Settings):
+    def __init__(self, model_dir: Path, settings: Settings, *,
+                 ocr_model: str = "global", rectify: bool = False):
         cv2.setNumThreads(1)
         options = ort.SessionOptions()
         options.intra_op_num_threads = settings.inference_threads
@@ -126,10 +156,19 @@ class RecognitionModels:
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
         providers = ["CPUExecutionProvider"]
         model_path = model_dir / "yolox_nano.onnx"
-        download_vehicle_model(model_path)
+        download_model(model_path, YOLOX_URL)
         self.vehicle_detector = ort.InferenceSession(str(model_path), options, providers=providers)
         self.vehicle_input = self.vehicle_detector.get_inputs()[0].name
+        ocr = None
+        if ocr_model == "lddl-ru":
+            path = model_dir / "ocr_plates.onnx"
+            download_model(path, MODEL_URL, MODEL_SHA256)
+            ocr = RussianOCR(path, options)
+        elif ocr_model != "global":
+            raise ValueError(f"Неизвестная модель OCR {ocr_model}.")
+        self.rectify = rectify
         self.plate_model = ALPR(
+            ocr=ocr,
             detector_model="yolo-v9-t-384-license-plate-end2end",
             ocr_model="cct-xs-v2-global-model",
             detector_providers=providers,
@@ -179,7 +218,8 @@ class RecognitionModels:
             box = detection.bounding_box
             bounds = (left + max(0, box.x1), top + max(0, box.y1),
                       left + min(crop.shape[1], box.x2), top + min(crop.shape[0], box.y2))
-            reading = read_plate(frame, bounds, self.plate_model.ocr, self.min_confidence)
+            reading = read_plate(frame, bounds, self.plate_model.ocr, self.min_confidence,
+                                 rectify=self.rectify)
             if reading:
                 readings.append(reading)
         return readings

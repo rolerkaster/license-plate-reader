@@ -39,16 +39,20 @@ def maintenance(journal: Journal, workers: list[CameraWorker], stop: Event) -> N
 
 def serve(args: argparse.Namespace) -> None:
     operator_path = args.data_dir / "operator.json"
-    if not operator_path.is_file():
-        raise ValueError("Сначала создайте учётную запись командой init-operator.")
     settings = load_settings(args.config)
     validate_stream_credentials(settings)
-    operator = Operator.load(operator_path)
+    if operator_path.is_file():
+        operator = Operator.load(operator_path)
+    else:
+        operator, password = Operator.temporary()
+        print(f"Временный вход на этот запуск · operator  {password}", flush=True)
+        print("Для постоянного пароля используйте init-operator. Журнал сохраняется на диске.", flush=True)
     journal = Journal(args.data_dir / "journal.sqlite3")
     log.info("Загрузка моделей распознавания на CPU")
-    models = RecognitionModels(args.model_dir, settings)
+    models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
     workers = [CameraWorker(camera, settings, models, journal) for camera in settings.cameras]
-    app = create_app(journal, operator, lambda: [worker.status() for worker in workers])
+    app = create_app(journal, operator, lambda: [worker.status() for worker in workers],
+                     previews={w.camera.id: w for w in workers})
     stop = Event()
     caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
     try:
@@ -85,8 +89,9 @@ def assess_file(args: argparse.Namespace) -> None:
     defaults = Settings(cameras=())
     settings = load_settings(args.config) if args.config.is_file() else defaults
     expected = load_labels(args.labels)
-    models = RecognitionModels(args.model_dir, settings)
+    models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
     report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings)
+    report["recognition_settings"].update(ocr_model=args.ocr, rectify=args.rectify)
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         with args.output.open("x", encoding="utf-8") as file:
@@ -104,14 +109,21 @@ def main() -> None:
     commands.add_parser("init-operator", help="Создать учётную запись оператора")
     live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
     live.add_argument("--port", type=int, default=8080)
-    preview = commands.add_parser("demo", help="Распознать фотографии и открыть временный журнал")
-    preview.add_argument("--photos", type=Path, required=True)
+    preview = commands.add_parser("demo", help="Распознать видео или фотографии во временном журнале")
+    source = preview.add_mutually_exclusive_group(required=True)
+    source.add_argument("--photos", type=Path)
+    source.add_argument("--video", type=Path, nargs="+", help="Один или два локальных видеофайла")
     preview.add_argument("--port", type=int, default=8081)
     evaluation = commands.add_parser("assess", help="Проверить распознавание на размеченной записи")
     evaluation.add_argument("--video", type=Path, required=True)
     evaluation.add_argument("--labels", type=Path, required=True)
     evaluation.add_argument("--camera", required=True)
     evaluation.add_argument("--lighting", choices=("day", "night"), required=True)
+    for command in (live, preview, evaluation):
+        command.add_argument("--ocr", choices=("global", "lddl-ru"), default="global",
+                             help="Модель распознавания символов")
+        command.add_argument("--rectify", action="store_true",
+                             help="Повторить чтение после выпрямления госномера")
     evaluation.add_argument("--output", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -123,8 +135,14 @@ def main() -> None:
         elif args.command == "serve":
             serve(args)
         elif args.command == "demo":
+            if args.video and len(args.video) > 2:
+                parser.error("Укажите один или два видеофайла.")
+            for path in args.video or []:
+                if not path.is_file():
+                    raise ValueError(f"Видеофайл не найден — {path}")
             settings = load_settings(args.config) if args.config.is_file() else Settings(cameras=())
-            demo(args.photos, args.port, args.model_dir, settings)
+            models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
+            demo(args.photos, args.video, args.port, settings, models)
         else:
             assess_file(args)
     except (OSError, ValueError, TypeError, KeyError, DatabaseError, httpx.HTTPError) as error:

@@ -124,3 +124,25 @@ dd { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywh
   .actions button { width: 50%; }
   .plate { font-size: 1.09rem; }
 }
+
+.feeds { flex: 1 0 100%; gap: 1rem; }
+.feeds .camera {
+  flex: 1 1 320px; min-width: 0; align-self: stretch; grid-template-columns: minmax(0, 1fr) auto;
+  border: 1px solid var(--line); background: white; border-radius: 12px; overflow: hidden;
+  padding: 0 1rem .7rem;
+}
+.feed {
+  grid-column: 1 / -1; margin: 0 -1rem .55rem; background: #102521; color: #ddd;
+  display: grid; place-items: center; height: clamp(180px, 34vh, 390px); position: relative;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.expand { position: absolute; bottom: .7rem; right: .7rem; padding: 8px; background: #102521cc; }
+.expand svg { display: block; }
+.feeds .camera:fullscreen { grid-template-rows: minmax(0, 1fr) auto auto; border: 0; border-radius: 0; }
+.camera:fullscreen .feed { height: auto; align-self: stretch; }
+.camera:fullscreen .expand path { d: path('M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6'); }
+.feed img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.feed img:not([hidden]) + span { display: none; }
+.state[data-state='playing'], .state[data-state='done'] { color: #087455; }
+.state[data-state='error'] { color: #9c302a; }
+.legend { color: var(--muted); font-size: .9rem; }

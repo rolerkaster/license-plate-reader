@@ -1,6 +1,7 @@
-import secrets
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import time
 
 import cv2
@@ -9,7 +10,7 @@ import uvicorn
 
 from .config import Camera, Settings
 from .journal import Journal
-from .models import RecognitionModels
+from .playback import VideoPlayer
 from .tracking import PassageReader, RecognitionBackend
 from .web import Operator, create_app
 
@@ -35,26 +36,37 @@ def process_photos(paths: list[Path], settings: Settings, models: RecognitionBac
     return processed, with_readings
 
 
-def demo(photos: Path, port: int, model_dir: Path, settings: Settings) -> None:
+def photo_status(photos: Path, settings: Settings, models: RecognitionBackend, journal: Journal) -> dict:
     paths = sorted(path for path in photos.iterdir()
                    if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"})
     if not paths:
         raise ValueError("В каталоге нет файлов JPEG, PNG или BMP.")
     print(f"Обработка фотографий на CPU · {len(paths)}")
-    models = RecognitionModels(model_dir, settings)
-    with TemporaryDirectory() as directory:
+    processed, found = process_photos(paths, settings, models, journal)
+    if not processed:
+        raise ValueError("Не удалось прочитать ни одну фотографию.")
+    print(f"Прочитано фото · {processed} из {len(paths)}. С номером · {found}.")
+    return {"id": PHOTOS.id, "name": PHOTOS.name, "state": "demo",
+            "label": f"С номером · {found} из {processed} фото",
+            "performance": "Указано время обработки фотографий"}
+
+
+def demo(photos: Path | None, videos: list[Path] | None, port: int, settings: Settings,
+         models: RecognitionBackend) -> None:
+    with TemporaryDirectory() as directory, ExitStack() as stack:
         folder = Path(directory)
         journal = Journal(folder / "journal.sqlite3")
-        processed, found = process_photos(paths, settings, models, journal)
-        if not processed:
-            raise ValueError("Не удалось прочитать ни одну фотографию.")
-        password = secrets.token_urlsafe(12)
-        Operator.create(folder / "operator.json", password)
-        operator = Operator.load(folder / "operator.json")
-        status = {"id": PHOTOS.id, "name": PHOTOS.name, "state": "demo",
-                  "label": f"С номером · {found} из {processed} фото",
-                  "performance": "Указано время обработки фотографий"}
-        print(f"Прочитано фото · {processed} из {len(paths)}. С номером · {found}.")
+        operator, password = Operator.temporary()
+        if photos is not None:
+            status = photo_status(photos, settings, models, journal)
+            app = create_app(journal, operator, lambda: [status])
+        else:
+            playing = Event()
+            players = [stack.enter_context(VideoPlayer(path, i, settings, models, journal, playing))
+                       for i, path in enumerate(videos or [], 1)]
+            app = create_app(journal, operator, lambda: [player.status() for player in players],
+                             previews={p.camera.id: p for p in players}, playing=playing)
+            print("Войдите в журнал и нажмите «Запустить».")
         print(f"http://127.0.0.1:{port}/  operator  {password}", flush=True)
-        uvicorn.run(create_app(journal, operator, lambda: [status]), host="127.0.0.1", port=port,
+        uvicorn.run(app, host="127.0.0.1", port=port,
                     proxy_headers=False, access_log=False, log_config=None)
