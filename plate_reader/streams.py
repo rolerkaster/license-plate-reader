@@ -17,6 +17,7 @@ import httpx
 import numpy as np
 
 from .config import Camera, Settings
+from .focus import CameraFocus
 from .journal import Journal
 from .models import RecognitionModels
 from .preview import Annotations, Preview
@@ -168,10 +169,11 @@ def stream_error(error: Exception) -> str:
 
 
 class CameraWorker:
-    def __init__(self, camera: Camera, settings: Settings, models: RecognitionModels, journal: Journal):
+    def __init__(self, camera: Camera, settings: Settings, models: RecognitionModels, journal: Journal,
+                 *, focus: CameraFocus | None = None):
         self.camera = camera
         self.settings = settings
-        self.reader = PassageReader(camera, models, settings)
+        self.reader = PassageReader(camera, models, settings, focus=focus)
         self.journal = journal
         self.stop_event = Event()
         self.changed_frame = Condition()

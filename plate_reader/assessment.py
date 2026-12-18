@@ -7,6 +7,7 @@ from statistics import median
 from time import perf_counter
 
 from .config import Camera, Settings
+from .focus import CameraFocus
 from .plates import supported_plate
 from .tracking import PassageReader, Recognition, RecognitionBackend
 from .video import video_frames
@@ -92,8 +93,9 @@ def score_passages(expected: list[ExpectedPassage], reads: list[Recognition]) ->
 
 
 def assess(video: Path, expected: list[ExpectedPassage], camera: Camera, lighting: str,
-           models: RecognitionBackend, settings: Settings) -> dict:
-    reader = PassageReader(camera, models, settings)
+           models: RecognitionBackend, settings: Settings, *, focus: CameraFocus | None = None) -> dict:
+    reader = PassageReader(camera, models, settings, focus=focus)
+    area = focus.get(camera.id) if focus else None
     reads: list[Recognition] = []
     image_times: list[float] = []
     processed = 0
@@ -105,6 +107,7 @@ def assess(video: Path, expected: list[ExpectedPassage], camera: Camera, lightin
     return {"video": str(video), "camera": camera.id, "lighting": lighting,
             "labelled_passages": len(expected),
             "recognition_settings": {
+                **({"focus_area": area.coordinates()} if area else {}),
                 "analysis_fps": settings.analysis_fps,
                 "inference_threads": settings.inference_threads,
                 "ocr_confidence": settings.ocr_confidence,

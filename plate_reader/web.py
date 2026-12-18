@@ -21,6 +21,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from .config import Settings
+from .focus import CameraFocus, FocusArea
 from .journal import Journal, Search
 from .plates import display_plate, normalize
 from .preview import TO_LATIN, Preview, Quality
@@ -104,6 +105,7 @@ class PreviewSource(Protocol):
 
 def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]], *,
                previews: Mapping[str, PreviewSource] | None = None, playing: Event | None = None,
+               focus: CameraFocus | None = None,
                models: RecognitionBackend | None = None, settings: Settings | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, redirect_slashes=False, max_body_size=MAX_FORM_BYTES)
     app.add_middleware(SessionMiddleware, secret_key=operator.secret_key, same_site="strict", max_age=None)
@@ -189,15 +191,48 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         records, has_next = journal.search(Search(normalize(args["plate"]), args["camera"], since, until, page))
         return args, page, records, has_next, None
 
+    @protected.api_route("/camera-status", methods=["GET", "HEAD"])
+    def camera_status() -> list[dict]:
+        rows = statuses()
+        if focus is None or not previews:
+            return rows
+        result = []
+        for row in rows:
+            area = focus.get(row["id"])
+            result.append(dict(row, focus=area.coordinates() if area else None))
+        return result
+
+    @protected.post("/camera-focus")
+    async def camera_focus(request: Request) -> dict:
+        form = await checked_form(request)
+        camera = form.get("camera", "")
+        if focus is None or not previews or camera not in previews:
+            raise HTTPException(404)
+        try:
+            if form.get("action") == "set":
+                area = FocusArea(*(float(form[key]) for key in ("left", "top", "right", "bottom")))
+            elif form.get("action") == "reset":
+                area = None
+            else:
+                raise ValueError
+        except (ValueError, KeyError) as error:
+            raise HTTPException(400, "Проверьте границы зоны поиска.") from error
+        try:
+            await run_in_threadpool(focus.set, camera, area)
+        except OSError as error:
+            raise HTTPException(503, "Не удалось записать настройки на диск.") from error
+        return {"focus": area.coordinates() if area else None}
+
     @protected.api_route("/", methods=["GET", "HEAD"], response_class=HTMLResponse)
     def index(request: Request) -> Response:
         args, page, records, has_next, error = journal_page(request)
-        camera_status = statuses()
-        cameras = journal.cameras() | {camera["id"]: camera["name"] for camera in camera_status}
+        rows = camera_status()
+        cameras = journal.cameras() | {camera["id"]: camera["name"] for camera in rows}
         return templates.TemplateResponse(
             request, "index.html",
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
-             "cameras": cameras, "statuses": camera_status, "csrf": csrf_token(request),
+             "cameras": cameras, "statuses": rows, "csrf": csrf_token(request),
+             "has_focus": focus is not None and bool(previews),
              "has_previews": bool(previews), "video": playing is not None,
              "max_upload_bytes": MAX_UPLOAD_BYTES,
              "can_upload": models is not None and settings is not None,
@@ -211,10 +246,6 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
             request, "entries.html",
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error},
         )
-
-    @protected.api_route("/camera-status", methods=["GET", "HEAD"])
-    def camera_status() -> list[dict]:
-        return statuses()
 
     @protected.get("/frame.jpg")
     def frame(request: Request, camera: str, quality: Quality = "hd",

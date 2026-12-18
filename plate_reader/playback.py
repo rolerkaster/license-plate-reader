@@ -6,6 +6,7 @@ from threading import Condition, Event, Thread
 from time import monotonic, time
 
 from .config import Camera, Settings
+from .focus import CameraFocus
 from .journal import Journal
 from .preview import Preview
 from .tracking import PassageReader, RecognitionBackend
@@ -16,9 +17,10 @@ log = logging.getLogger(__name__)
 
 class VideoPlayer:
     def __init__(self, path: Path, number: int, settings: Settings,
-                 models: RecognitionBackend, journal: Journal, playing: Event):
+                 models: RecognitionBackend, journal: Journal, playing: Event, *,
+                 focus: CameraFocus | None = None):
         self.camera = Camera(f"video-{number}", f"Видео {number} · {path.name}")
-        self.reader = PassageReader(self.camera, models, settings)
+        self.reader = PassageReader(self.camera, models, settings, focus=focus)
         self.journal = journal
         self.playing = playing
         self.stop = Event()

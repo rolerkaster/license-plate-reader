@@ -131,6 +131,8 @@ async function refresh() {
         state.dataset.state = camera.state;
         state.textContent = camera.label;
         card.querySelector('.performance').textContent = camera.performance;
+        const focusButton = card.querySelector('.focus-open');
+        if (focusButton) focusButton.dataset.area = JSON.stringify(camera.focus);
         const diagnostics = card.querySelector('.diagnostics');
         if (diagnostics) {
           diagnostics.querySelector('.interruptions').textContent = camera.reconnects ? '· сбоев ' + camera.reconnects : '';

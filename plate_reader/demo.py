@@ -9,6 +9,7 @@ import numpy as np
 import uvicorn
 
 from .config import Camera, Settings
+from .focus import CameraFocus
 from .journal import Journal
 from .playback import VideoPlayer
 from .tracking import PassageReader, RecognitionBackend
@@ -62,11 +63,12 @@ def demo(photos: Path | None, videos: list[Path] | None, port: int, settings: Se
             app = create_app(journal, operator, lambda: [status], models=models, settings=settings)
         elif videos:
             playing = Event()
-            players = [stack.enter_context(VideoPlayer(path, i, settings, models, journal, playing))
+            focus = CameraFocus()
+            players = [stack.enter_context(VideoPlayer(path, i, settings, models, journal, playing, focus=focus))
                        for i, path in enumerate(videos, 1)]
             app = create_app(journal, operator, lambda: [player.status() for player in players],
                              previews={p.camera.id: p for p in players}, playing=playing,
-                             models=models, settings=settings)
+                             focus=focus, models=models, settings=settings)
             print("Войдите в журнал и нажмите «Запустить».")
         else:
             app = create_app(journal, operator, list, models=models, settings=settings)

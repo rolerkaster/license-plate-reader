@@ -50,6 +50,16 @@
         <h2>{{ camera.name }}</h2>
         <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
         <small class="performance">{{ camera.performance }}</small>
+        <div class="camera-tools">
+        {% if has_focus %}
+        <button type="button" class="focus-open quiet" data-area="{{ camera.focus|tojson }}"
+                aria-haspopup="dialog" aria-controls="focus-dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/><rect x="7" y="8" width="10" height="8" rx="1"/>
+          </svg>
+          Зона поиска
+        </button>
+        {% endif %}
         {% if camera.input_fps is defined %}
         <details class="diagnostics">
           <summary>Диагностика <span class="interruptions">{% if camera.reconnects %}· сбоев {{ camera.reconnects }}{% endif %}</span></summary>
@@ -62,6 +72,7 @@
           </dl>
         </details>
         {% endif %}
+        </div>
       </article>
       {% endfor %}
     </section>
@@ -113,7 +124,9 @@
   </div>
   </div>
 </main>
+{% if has_focus %}{% include 'focus.html' %}{% endif %}
 {% if can_upload %}<script src="{{ url_for('static', path='/scan.js') }}" defer></script>{% endif %}
 <script src="{{ url_for('static', path='/journal.js') }}" defer></script>
 {% if has_previews %}<script src="{{ url_for('static', path='/feeds.js') }}" defer></script>{% endif %}
+{% if has_focus %}<script src="{{ url_for('static', path='/focus.js') }}" defer></script>{% endif %}
 {% endblock %}

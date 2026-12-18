@@ -14,6 +14,7 @@ import uvicorn
 from .assessment import assess, load_labels
 from .config import Camera, Settings, load_settings
 from .demo import demo
+from .focus import CameraFocus
 from .journal import Journal
 from .models import OCR_MODELS, RecognitionModels
 from .streams import CameraWorker, validate_stream_credentials
@@ -50,9 +51,10 @@ def serve(args: argparse.Namespace) -> None:
     journal = Journal(args.data_dir / "journal.sqlite3")
     log.info("Загрузка моделей распознавания на CPU")
     models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
-    workers = [CameraWorker(camera, settings, models, journal) for camera in settings.cameras]
+    focus = CameraFocus(args.data_dir / "camera-focus.json")
+    workers = [CameraWorker(camera, settings, models, journal, focus=focus) for camera in settings.cameras]
     app = create_app(journal, operator, lambda: [worker.status() for worker in workers],
-                     previews={w.camera.id: w for w in workers}, models=models, settings=settings)
+                     previews={w.camera.id: w for w in workers}, focus=focus, models=models, settings=settings)
     stop = Event()
     caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
     try:
@@ -90,7 +92,9 @@ def assess_file(args: argparse.Namespace) -> None:
     settings = load_settings(args.config) if args.config.is_file() else defaults
     expected = load_labels(args.labels)
     models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
-    report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings)
+    focus = CameraFocus(args.data_dir / "camera-focus.json")
+    report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings,
+                    focus=focus)
     report["recognition_settings"].update(ocr_model=args.ocr, rectify=args.rectify,
                                           effective_confidence=models.min_confidence)
     rendered = json.dumps(report, ensure_ascii=False, indent=2)

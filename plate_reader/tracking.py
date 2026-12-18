@@ -9,6 +9,7 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .config import Camera, Settings
+from .focus import CameraFocus
 from .plates import PLATE
 from .reading import Box, PlateReading
 
@@ -179,10 +180,12 @@ def plate_center_in_box(reading: PlateReading, box: Box) -> bool:
 
 
 class PassageReader:
-    def __init__(self, camera: Camera, models: RecognitionBackend, settings: Settings):
+    def __init__(self, camera: Camera, models: RecognitionBackend, settings: Settings, *,
+                 focus: CameraFocus | None = None):
         self.camera = camera
         self.models = models
         self.settings = settings
+        self.focus = focus
         self.reset()
 
     def reset(self) -> None:
@@ -190,10 +193,33 @@ class PassageReader:
         self.visible: list[Track] = []
         self.previous_time: float | None = None
 
+    def detect_vehicles(self, frame: np.ndarray) -> list[Box]:
+        boxes = self.models.vehicles(frame)
+        area = self.focus.get(self.camera.id) if self.focus else None
+        if area is None:
+            return boxes
+        height, width = frame.shape[:2]
+        left, top, right, bottom = area.pixels(width, height)
+        if right - left < 12 or bottom - top < 12 or (left, top, right, bottom) == (0, 0, width, height):
+            return boxes
+        # Keep whole-frame tracks intact. The same car can be detected twice,
+        # sometimes clipped at a crop edge, which would make its plate ambiguous.
+        clipped = [(max(left, x1), max(top, y1), min(right, x2), min(bottom, y2))
+                   for x1, y1, x2, y2 in boxes
+                   if x1 < right and y1 < bottom and x2 > left and y2 > top]
+        expanded = list(boxes)
+        for x1, y1, x2, y2 in self.models.vehicles(frame[top:bottom, left:right]):
+            candidate = (left + x1, top + y1, left + x2, top + y2)
+            if not any(overlap(box, candidate) >= 0.4 for box in clipped) and not any(
+                       substantially_encloses(box, candidate)
+                       or substantially_encloses(candidate, box) for box in boxes):
+                expanded.append(candidate)
+        return expanded
+
     def process(self, frame: np.ndarray, frame_time: float, appeared_at: float,
                 read_clock: Callable[[], float], save: Callable[[Recognition], None]) -> int:
         height, width = frame.shape[:2]
-        boxes = self.models.vehicles(frame)
+        boxes = self.detect_vehicles(frame)
 
         @cache
         def read_plate(box: Box) -> PlateReading | None:

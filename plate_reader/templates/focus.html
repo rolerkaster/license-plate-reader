@@ -1,0 +1,26 @@
+<dialog id="focus-dialog" class="panel" aria-labelledby="focus-title">
+  <form method="post" action="{{ url_for('camera_focus') }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="section-heading">
+      <h2 id="focus-title">Зона поиска · <span></span></h2>
+      <button type="button" class="close" aria-label="Закрыть без сохранения">×</button>
+    </div>
+    <p>Выделите участок дороги, где дальние машины видны целиком. Детектор проверит его дополнительно и продолжит следить за всем кадром.</p>
+    <canvas hidden aria-label="Выделение зоны на последнем кадре"></canvas>
+    <div class="focus-info">
+      <span role="status"></span>
+      <details>
+        <summary>Границы в %</summary>
+        <div class="focus-values">
+          {% for key, name in [('left', 'Слева'), ('top', 'Сверху'), ('right', 'Справа'), ('bottom', 'Снизу')] %}
+          <label>{{ name }}<input type="number" min="0" max="100" step="any" name="{{ key }}" inputmode="decimal"></label>
+          {% endfor %}
+        </div>
+      </details>
+    </div>
+    <div class="focus-actions">
+      <button type="button" class="quiet" id="remove-focus">Убрать зону</button>
+      <button type="submit" disabled>Применить</button>
+    </div>
+  </form>
+</dialog>
