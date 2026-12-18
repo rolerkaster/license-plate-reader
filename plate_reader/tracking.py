@@ -9,8 +9,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from .config import Camera, Settings
-from .models import Box, PlateReading
 from .plates import PLATE
+from .reading import Box, PlateReading
 
 STATIONARY_OVERLAP = 0.85
 

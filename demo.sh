@@ -12,9 +12,13 @@ if [[ ! -x "$root/.venv/bin/python" ]]; then
     exit 1
 fi
 
-if [[ ${1:-} == --files && $# == 1 ]]; then
+start_file_check() {
     cd -- "$root"
-    exec .venv/bin/python -m plate_reader demo --ocr lddl-ru --rectify
+    exec .venv/bin/python -m plate_reader demo --ocr "${PLATE_OCR:-hybrid}" --rectify
+}
+
+if [[ ${1:-} == --files && $# == 1 ]]; then
+    start_file_check
 fi
 
 videos=()
@@ -35,10 +39,10 @@ if (( $# == 0 )); then
     if [[ ! -e "${videos[0]}" && ! -e "${videos[1]}" ]]; then
         if [[ ! -f data/assessment/2026-12-16/release/blind/after/sample.csv ]]; then
             echo 'Демонстрационные видео не найдены. Загрузите фото или видео в браузере.'
-            exec .venv/bin/python -m plate_reader demo --ocr lddl-ru --rectify
+            start_file_check
         fi
         .venv/bin/python scripts/make_demo_videos.py
     fi
     echo 'Демонстрационные ролики созданы из размеченных фотографий.'
 fi
-exec .venv/bin/python -m plate_reader demo --video "${videos[@]}" --ocr lddl-ru --rectify
+exec .venv/bin/python -m plate_reader demo --video "${videos[@]}" --ocr "${PLATE_OCR:-lddl-ru}" --rectify

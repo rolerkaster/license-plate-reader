@@ -10,9 +10,9 @@ import cv2
 import numpy as np
 
 from .config import Settings
-from .models import Box, PlateReading
 from .plates import PLATE, display_plate
 from .preview import Preview
+from .reading import Box, PlateReading
 from .tracking import RecognitionBackend, overlap
 from .video import video_frames
 

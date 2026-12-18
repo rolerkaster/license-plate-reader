@@ -7,8 +7,8 @@ from typing import Literal
 import cv2
 import numpy as np
 
-from .models import Box
 from .plates import CYRILLIC, LATIN
+from .reading import Box
 from .tracking import PassageReader
 
 TO_LATIN = str.maketrans(CYRILLIC, LATIN)

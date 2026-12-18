@@ -15,7 +15,7 @@ from .assessment import assess, load_labels
 from .config import Camera, Settings, load_settings
 from .demo import demo
 from .journal import Journal
-from .models import RecognitionModels
+from .models import OCR_MODELS, RecognitionModels
 from .streams import CameraWorker, validate_stream_credentials
 from .web import Operator, create_app
 
@@ -91,7 +91,8 @@ def assess_file(args: argparse.Namespace) -> None:
     expected = load_labels(args.labels)
     models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
     report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings)
-    report["recognition_settings"].update(ocr_model=args.ocr, rectify=args.rectify)
+    report["recognition_settings"].update(ocr_model=args.ocr, rectify=args.rectify,
+                                          effective_confidence=models.min_confidence)
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         with args.output.open("x", encoding="utf-8") as file:
@@ -120,7 +121,7 @@ def main() -> None:
     evaluation.add_argument("--camera", required=True)
     evaluation.add_argument("--lighting", choices=("day", "night"), required=True)
     for command in (live, preview, evaluation):
-        command.add_argument("--ocr", choices=("global", "lddl-ru"), default="global",
+        command.add_argument("--ocr", choices=OCR_MODELS, default="global",
                              help="Модель распознавания символов")
         command.add_argument("--rectify", action="store_true",
                              help="Повторить чтение после выпрямления госномера")

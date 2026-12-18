@@ -9,4 +9,4 @@ if [[ ! -f config.json ]]; then
     echo 'Создайте config.json по образцу config.example.json и укажите камеры ZoneMinder.' >&2
     exit 1
 fi
-exec .venv/bin/python -m plate_reader serve --ocr lddl-ru --rectify "$@"
+exec .venv/bin/python -m plate_reader serve --ocr "${PLATE_OCR:-hybrid}" --rectify "$@"

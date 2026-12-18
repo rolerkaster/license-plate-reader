@@ -1,4 +1,3 @@
-from dataclasses import dataclass
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -7,113 +6,19 @@ import cv2
 import httpx
 import numpy as np
 import onnxruntime as ort
-from fast_alpr import ALPR, BaseOCR, OcrResult
+from fast_alpr import ALPR
+from fast_alpr.default_ocr import DefaultOCR
 
 from .config import Settings
-from .perspective import rectify_plate
-from .plates import supported_plate
+from .reading import HYBRID_CONFIDENCE, Box, PlateReading, confident_reading, read_plate
 from .russian_ocr import MODEL_SHA256, MODEL_URL, RussianOCR
 
-Box = tuple[int, int, int, int]
+__all__ = ["OCR_MODELS", "Box", "PlateReading", "RecognitionModels", "confident_reading", "download_model", "read_plate"]
+
 YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
 VEHICLE_CLASSES = [2, 5, 7]  # COCO car, bus, truck
-
-
-@dataclass(frozen=True)
-class PlateReading:
-    text: str
-    box: Box
-    score: float
-
-
-def tilted_single_line(image: np.ndarray) -> bool:
-    height, width = image.shape[:2]
-    if width < 1.25 * height:
-        return False
-
-    # A tilted plate occupies a taller axis-aligned box. Estimate the vertical
-    # rise from long edges before applying the same single-line aspect ratio.
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-    lines = cv2.createLineSegmentDetector().detect(gray)[0]
-    if lines is None:
-        return False
-    x1, y1, x2, y2 = lines.reshape(-1, 4).T
-    dx, dy = x2 - x1, y2 - y1
-    long_edges = (abs(dx) > 0.35 * width) & (abs(dy) < abs(dx))
-    if not long_edges.any():
-        return False
-    slope = np.median(dy[long_edges] / dx[long_edges])
-    corrected_height = height - width * abs(slope)
-    return 0.12 * width <= corrected_height <= width / 2.1
-
-
-def confident_reading(result: OcrResult | None, box: Box, threshold: float) -> PlateReading | None:
-    if result is None or not (plate := supported_plate(result.text)):
-        return None
-    score = result.confidence
-    if isinstance(score, list):
-        if len(score) < len(plate):
-            return None
-        score = min(score[:len(plate)])
-    return PlateReading(plate, box, score) if score >= threshold else None
-
-
-def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float,
-               *, rectify: bool = False) -> PlateReading | None:
-    left, top, right, bottom = box
-    height, width = bottom - top, right - left
-    if width < 24 or height < 6:
-        return None
-    reading = read_original(frame, box, ocr, min_confidence)
-    if reading or not rectify:
-        return reading
-
-    aligned = rectify_plate(frame[top:bottom, left:right])
-    if aligned is None:
-        return None
-    first = confident_reading(ocr.predict(aligned[4:-4, 4:-4]), box, min_confidence)
-    if not first:
-        return None
-    check = confident_reading(ocr.predict(aligned), box, min_confidence)
-    return first if check and first.text == check.text else None
-
-
-def read_original(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float) -> PlateReading | None:
-    left, top, right, bottom = box
-    height, width = bottom - top, right - left
-    image = frame[top:bottom, left:right]
-    tilted = width < 2.1 * height
-    if tilted and not tilted_single_line(image):
-        return None
-
-    raw = ocr.predict(image)
-    original = confident_reading(raw, box, min_confidence)
-    if original and not tilted:
-        return original
-    if tilted and original is None:
-        return None
-
-    # A tight crop can lose the last region digit. Check the full text with
-    # more vertical context, keeping the detector's original box for tracking.
-    margin = round(height * 0.15)
-    expanded = frame[max(0, top - margin):bottom + margin, left:right]
-    if expanded.shape == image.shape:
-        return None
-    retry = confident_reading(ocr.predict(expanded), box, min_confidence)
-    if retry is None:
-        return None
-    if original:
-        return original if retry.text == original.text else None
-    if raw and supported_plate(raw.text) == retry.text:
-        return retry
-
-    # A changed reading needs independent confirmation on a second crop.
-    dx, dy = round(width * 0.02), round(height * 0.08)
-    wider = frame[max(0, top - dy):bottom + dy, max(0, left - dx):right + dx]
-    if wider.shape in (expanded.shape, image.shape):
-        return None
-    check = confident_reading(ocr.predict(wider), box, min_confidence)
-    return retry if check and check.text == retry.text else None
+OCR_MODELS = ("global", "lddl-ru", "hybrid")
+GLOBAL_OCR = "cct-xs-v2-global-model"
 
 
 def download_model(path: Path, url: str, sha256: str | None = None) -> None:
@@ -160,23 +65,25 @@ class RecognitionModels:
         self.vehicle_detector = ort.InferenceSession(str(model_path), options, providers=providers)
         self.vehicle_input = self.vehicle_detector.get_inputs()[0].name
         ocr = None
-        if ocr_model == "lddl-ru":
+        if ocr_model in ("lddl-ru", "hybrid"):
             path = model_dir / "ocr_plates.onnx"
             download_model(path, MODEL_URL, MODEL_SHA256)
             ocr = RussianOCR(path, options)
         elif ocr_model != "global":
             raise ValueError(f"Неизвестная модель OCR {ocr_model}.")
+        self.fast_ocr = (DefaultOCR(hub_ocr_model=GLOBAL_OCR, providers=providers, sess_options=options)
+                         if ocr_model == "hybrid" else None)
         self.rectify = rectify
         self.plate_model = ALPR(
             ocr=ocr,
             detector_model="yolo-v9-t-384-license-plate-end2end",
-            ocr_model="cct-xs-v2-global-model",
+            ocr_model=GLOBAL_OCR,
             detector_providers=providers,
             ocr_providers=providers,
             detector_sess_options=options,
             ocr_sess_options=options,
         )
-        self.min_confidence = settings.ocr_confidence
+        self.min_confidence = max(settings.ocr_confidence, HYBRID_CONFIDENCE if self.fast_ocr else 0)
         self.grid = np.concatenate([
             np.stack(np.meshgrid(np.arange(416 // stride), np.arange(416 // stride)), axis=-1)
             .reshape(-1, 2) for stride in (8, 16, 32)
@@ -219,7 +126,7 @@ class RecognitionModels:
             bounds = (left + max(0, box.x1), top + max(0, box.y1),
                       left + min(crop.shape[1], box.x2), top + min(crop.shape[0], box.y2))
             reading = read_plate(frame, bounds, self.plate_model.ocr, self.min_confidence,
-                                 rectify=self.rectify)
+                                 rectify=self.rectify, fast_ocr=self.fast_ocr)
             if reading:
                 readings.append(reading)
         return readings

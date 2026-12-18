@@ -28,6 +28,46 @@ class PlateReadingTest(unittest.TestCase):
         self.assertEqual(read_plate(self.frame, self.box, ocr, 0.75),
                          PlateReading("А123ВС196", self.box, 0.95))
 
+    def test_hybrid_accepts_strong_agreement_across_crops_without_converting_letters_to_digits(self):
+        strong = CropOCR({(40, 200): self.clear, (52, 200): self.clear})
+        result = read_plate(self.frame, self.box, CropOCR({}), 0.75, fast_ocr=strong)
+        self.assertEqual(result, PlateReading("А123ВС196", self.box, 0.95))
+        invalid = OcrResult("A12OBC196", 0.99)
+        ambiguous = CropOCR({(40, 200): invalid, (52, 200): invalid})
+        self.assertIsNone(read_plate(self.frame, self.box, CropOCR({}), 0.75, fast_ocr=ambiguous))
+
+    def test_hybrid_tries_contrast_on_dim_crops_but_keeps_the_snapshot_unchanged(self):
+        class DimPlateOCR(BaseOCR):
+            def predict(self, cropped_plate):
+                if np.ptp(cropped_plate) > 160:
+                    return OcrResult("X456MT196", [0.98] * 9)
+
+        self.frame[:] = 35
+        self.frame[64:96, 25:215] = 90
+        cv2.putText(self.frame, "X456MT196", (30, 90), cv2.FONT_HERSHEY_DUPLEX, .9, (40,) * 3, 2)
+        before = self.frame.copy()
+        answer = read_plate(self.frame, self.box, CropOCR({}), 0.75, fast_ocr=DimPlateOCR())
+        self.assertEqual(answer, PlateReading("Х456МТ196", self.box, 0.98))
+        np.testing.assert_array_equal(self.frame, before)
+
+    def test_hybrid_uses_specialist_on_weak_or_inconsistent_fast_readings(self):
+        unknown = CropOCR({})
+        for check in (None, self.short, OcrResult("A123BC196", 0.88)):
+            with self.subTest(check=check):
+                fast = CropOCR({(40, 200): self.clear, (52, 200): check})
+                self.assertIsNone(read_plate(self.frame, self.box, unknown, 0.75, fast_ocr=fast))
+                specialist = CropOCR({(40, 200): self.clear})
+                result = read_plate(self.frame, self.box, specialist, 0.75, fast_ocr=fast)
+                self.assertEqual(result, PlateReading("А123ВС196", self.box, 0.95))
+
+    def test_hybrid_cannot_replace_the_configured_threshold(self):
+        fast = CropOCR({(40, 200): self.clear, (52, 200): self.clear})
+        self.assertIsNone(read_plate(self.frame, self.box, CropOCR({}), 0.99, fast_ocr=fast))
+
+    def test_hybrid_does_not_promote_a_lone_uncertain_specialist_reading(self):
+        specialist = CropOCR({(40, 200): OcrResult("A123BC19", 0.82)})
+        self.assertIsNone(read_plate(self.frame, self.box, specialist, 0.75, fast_ocr=CropOCR({})))
+
     def test_changed_text_requires_two_confident_matching_crops(self):
         partial = OcrResult("123BC196", 0.90)
         for check in (None, self.short, OcrResult("A123BC196", 0.6), OcrResult("A123BC196", [0.95] * 8)):

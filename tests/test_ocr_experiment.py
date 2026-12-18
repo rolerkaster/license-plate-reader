@@ -68,6 +68,15 @@ class PerspectiveTest(unittest.TestCase):
         self.assertGreater(result[28, 25, 2], 200)
         self.assertLess(result[28, 25, 0], 50)
 
+    def test_vertical_separator_must_not_cut_off_the_region_when_rectifying(self):
+        cv2.line(self.image, (147, 20), (148, 57), (0, 0, 0), 3)
+        cv2.circle(self.image, (181, 26), 5, (255, 0, 0), -1)
+        result = rectify_plate(self.image)
+        self.assertIsNotNone(result)
+        blue, _, red = result[24, 178]
+        self.assertGreater(blue, 180)
+        self.assertLess(red, 70)
+
     def test_no_quad_or_two_line_shape_uses_original_processing(self):
         class OriginalOCR(BaseOCR):
             def predict(self, cropped_plate):
@@ -107,3 +116,19 @@ class PerspectiveTest(unittest.TestCase):
         box = (0, 0, 220, 100)
         result = read_plate(self.image, box, ShortenedRegionOCR(), 0.75, rectify=True)
         self.assertEqual(result, PlateReading("А123ВС196", box, 0.97))
+
+    def test_two_digit_answer_is_rejected_if_three_region_digits_are_visible(self):
+        class ShortRegion(BaseOCR):
+            def predict(self, cropped_plate):
+                return OcrResult("A123BC96", 0.99)
+
+        image = np.zeros((56, 216, 3), np.uint8)
+        cv2.rectangle(image, (8, 8), (208, 48), (255,) * 3, -1)
+        cv2.line(image, (151, 8), (151, 48), (0,) * 3, 1)
+        cv2.putText(image, "196", (154, 31), cv2.FONT_HERSHEY_SIMPLEX, .75, (0,) * 3, 2)
+        box = (0, 0, 216, 56)
+        self.assertIsNone(read_plate(image, box, ShortRegion(), 0.75, rectify=True))
+        # A genuine two-digit region must remain eligible.
+        image[10:34, 153:169] = 255
+        self.assertEqual(read_plate(image, box, ShortRegion(), 0.75, rectify=True),
+                         PlateReading("А123ВС96", box, 0.99))
