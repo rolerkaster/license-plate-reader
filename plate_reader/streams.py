@@ -29,7 +29,13 @@ MAX_JPEG_BYTES = 16 * 1024 * 1024
 STALE_AFTER = 6
 
 
-def mjpeg_frames(response: httpx.Response, timeout: int) -> Iterator[np.ndarray]:
+@dataclass(frozen=True)
+class CameraImage:
+    image: np.ndarray
+    jpeg: bytes | None = None
+
+
+def mjpeg_frames(response: httpx.Response, timeout: int) -> Iterator[CameraImage]:
     buffer = bytearray()
     last_frame = monotonic()
     for chunk in response.iter_bytes():
@@ -55,7 +61,7 @@ def mjpeg_frames(response: httpx.Response, timeout: int) -> Iterator[np.ndarray]
                 frame = None
             if frame is not None:
                 last_frame = monotonic()
-                yield frame
+                yield CameraImage(frame, raw)
         if monotonic() - last_frame > timeout:
             raise TimeoutError("Нет кадров MJPEG")
 
@@ -77,7 +83,7 @@ def zoneminder_auth(client: httpx.Client, login_url: str | None) -> dict[str, st
     raise ValueError("У ZoneMinder нет токена для живого потока")
 
 
-def http_frames(camera: Camera, settings: Settings) -> Generator[np.ndarray, None, None]:
+def http_frames(camera: Camera, settings: Settings) -> Generator[CameraImage, None, None]:
     if settings.stream_url is None:
         raise ValueError("Не настроен URL потока ZoneMinder")
     # ZoneMinder is reached via VPN. Keep SSL_CERT_FILE usable without proxy settings.
@@ -95,7 +101,7 @@ def http_frames(camera: Camera, settings: Settings) -> Generator[np.ndarray, Non
             yield from mjpeg_frames(response, settings.stream_timeout_seconds)
 
 
-def rtsp_frames(url: str, timeout: int) -> Generator[np.ndarray, None, None]:
+def rtsp_frames(url: str, timeout: int) -> Generator[CameraImage, None, None]:
     capture = cv2.VideoCapture(url, cv2.CAP_FFMPEG, [cv2.CAP_PROP_OPEN_TIMEOUT_MSEC, 5000,
                                                    cv2.CAP_PROP_READ_TIMEOUT_MSEC, timeout * 1000])
     try:
@@ -105,7 +111,7 @@ def rtsp_frames(url: str, timeout: int) -> Generator[np.ndarray, None, None]:
             ok, frame = capture.read()
             if not ok:
                 break
-            yield frame
+            yield CameraImage(frame)
     finally:
         capture.release()
 
@@ -193,9 +199,10 @@ class CameraWorker:
                       if self.camera.rtsp_env
                       else http_frames(self.camera, self.settings))
             try:
-                for image in frames:
+                for captured in frames:
                     if self.stop_event.is_set():
                         return
+                    image = captured.image
                     received_tick = monotonic()
                     with self.changed_frame:
                         if connected_at is None:
@@ -209,7 +216,7 @@ class CameraWorker:
                             previous = self._preview
                             keep = (previous is not None and previous.frame.shape == image.shape
                                     and received_tick - self.overlay_time <= 0.4)
-                            self._preview = Preview(image, previous.vehicles if keep else ())
+                            self._preview = Preview(image, previous.vehicles if keep else (), captured.jpeg)
                             self.preview_at.append(received_tick)
                             next_preview = max(next_preview + interval, received_tick + interval * 0.5)
                         self.last_frame_at = received_tick
@@ -281,7 +288,7 @@ class CameraWorker:
                     if (self._preview is not None and self._preview.frame.shape == frame.image.shape
                             and self.last_frame_at - last_tick <= 0.4):
                         self.overlay_time = last_tick
-                        annotated = Preview.capture(self._preview.frame, self.reader)
+                        annotated = Preview.capture(self._preview.frame, self.reader, self._preview.source_jpeg)
                         if annotated.vehicles != self._preview.vehicles:
                             self._preview = annotated
                     self.problem = ""

@@ -80,7 +80,7 @@ def scan(path: Path, kind: str, models: RecognitionBackend, settings: Settings) 
                 scene = None
                 if seconds is not None:
                     preview = Preview(image, ((reading.box, text),))
-                    scene = base64.b64encode(preview.jpeg()).decode("ascii")
+                    scene = base64.b64encode(preview.jpeg("economy")).decode("ascii")
                 yield message(plate=display_plate(text), seconds=seconds, scene=scene,
                               jpeg=base64.b64encode(jpeg).decode("ascii"))
                 confirmed.add(text)

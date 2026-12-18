@@ -46,17 +46,7 @@
     <section class="cameras{% if has_previews %} feeds{% endif %}" aria-label="Состояние камер">
       {% for camera in statuses %}
       <article class="camera" data-camera="{{ camera.id }}">
-        {% if has_previews %}
-        <div class="feed">
-          <img hidden alt="{{ camera.name }} · распознавание госномеров" data-src="{{ url_for('frame').include_query_params(camera=camera.id) }}">
-          <span>Ожидание кадра</span>
-          <button type="button" class="expand quiet" hidden aria-label="Развернуть {{ camera.name }}" title="На весь экран">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>
-            </svg>
-          </button>
-        </div>
-        {% endif %}
+        {% if has_previews %}{% include "feed.html" %}{% endif %}
         <h2>{{ camera.name }}</h2>
         <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
         <small class="performance">{{ camera.performance }}</small>
@@ -64,6 +54,8 @@
         <details class="diagnostics">
           <summary>Диагностика <span class="interruptions">{% if camera.reconnects %}· сбоев {{ camera.reconnects }}{% endif %}</span></summary>
           <dl>
+            <div><dt>Кадр камеры</dt><dd class="source-size">—</dd></div>
+            <div><dt>Кадр в браузере</dt><dd class="browser-size">—</dd></div>
             <div><dt>Входящий поток</dt><dd class="input-rate">{{ camera.input_fps }} кадр/с</dd></div>
             <div><dt>Обновление в браузере</dt><dd class="browser-rate">—</dd></div>
             <div><dt>Последний сбой</dt><dd class="last-failure">{{ camera.last_failure or 'Сбоев не было' }}</dd></div>
@@ -123,4 +115,5 @@
 </main>
 {% if can_upload %}<script src="{{ url_for('static', path='/scan.js') }}" defer></script>{% endif %}
 <script src="{{ url_for('static', path='/journal.js') }}" defer></script>
+{% if has_previews %}<script src="{{ url_for('static', path='/feeds.js') }}" defer></script>{% endif %}
 {% endblock %}

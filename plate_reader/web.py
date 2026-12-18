@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
-from typing import Annotated, Protocol
+from typing import Annotated, Literal, Protocol
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -23,7 +23,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from .config import Settings
 from .journal import Journal, Search
 from .plates import display_plate, normalize
-from .preview import Preview
+from .preview import TO_LATIN, Preview, Quality
 from .tracking import RecognitionBackend
 from .uploads import MAX_UPLOAD_BYTES, media_type, scan
 
@@ -216,7 +216,8 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         return statuses()
 
     @protected.get("/frame.jpg")
-    def frame(request: Request, camera: str) -> Response:
+    def frame(request: Request, camera: str, quality: Quality = "hd",
+              overlay: Literal["embedded", "separate"] = "embedded") -> Response:
         source = previews.get(camera) if previews else None
         if source is None:
             raise HTTPException(404)
@@ -227,7 +228,15 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         headers = {"ETag": current.tag}
         if current.tag == previous:
             return Response(status_code=304, headers=headers)
-        return Response(current.jpeg(), media_type="image/jpeg", headers=headers)
+        if overlay == "separate":
+            height, width = current.frame.shape[:2]
+            headers["X-Source-Size"] = f"{width}x{height}"
+            # Bound the header even in crowded scenes. Only confirmed plates are labelled.
+            headers["X-Vehicles"] = json.dumps([
+                [*box, text.translate(TO_LATIN)] for box, text in current.vehicles[:100]
+            ], separators=(",", ":"))
+        return Response(current.jpeg(quality, overlay=overlay == "embedded"),
+                        media_type="image/jpeg", headers=headers)
 
     @protected.post("/playback")
     async def playback(request: Request) -> RedirectResponse:

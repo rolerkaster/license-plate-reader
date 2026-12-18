@@ -164,7 +164,6 @@ dd { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywh
   display: grid; place-items: center; aspect-ratio: 16 / 9; max-height: 52vh; position: relative;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
-.expand { position: absolute; color: white; bottom: .7rem; right: .7rem; padding: 8px; background: #131d31cc; }
 .expand svg { display: block; }
 .feeds .camera:fullscreen { grid-template-rows: minmax(0, 1fr) auto auto auto; border: 0; border-radius: 0; }
 .camera:fullscreen .feed { height: auto; max-height: none; aspect-ratio: auto; align-self: stretch; }
@@ -229,4 +228,34 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; padding: .1rem .3
   .quiet { padding-inline: 5px; }
   .feeds .camera { flex-basis: 100%; }
   .feed { max-height: none; }
+}
+
+.feed { overflow: hidden; width: calc(100% + 2rem); align-self: stretch; }
+.feed img { user-select: none; }
+.feed.pannable img { cursor: grab; touch-action: none; }
+.feed.pannable img:active { cursor: grabbing; }
+.markers { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.frozen {
+  position: absolute; left: .65rem; top: .65rem; padding: 5px 9px; border-radius: 6px;
+  color: #fff; background: #101828d9; font-size: .84rem; font-variant-numeric: tabular-nums;
+}
+.feed-bar {
+  position: absolute; display: flex; align-items: center; gap: .16rem; inset: auto 0 0;
+  padding: 1.8rem .65rem .6rem; color: white; background: linear-gradient(transparent, #07101f99);
+  pointer-events: none;
+}
+.feed-bar button, .feed-bar select {
+  display: grid; place-items: center; flex: none; padding: 0; min-width: 34px; min-height: 34px;
+  background: #101828b3; color: white; font-size: .85rem; border: 0; border-radius: 7px;
+  height: auto; font-weight: 550; pointer-events: auto;
+}
+.feed-bar select { margin-right: auto; width: auto; padding: 0 .4rem; color-scheme: dark; }
+.feed-bar .zoom-in, .feed-bar .zoom-out { font-size: 1.2rem; }
+.feed-bar button:enabled:hover, .feed-bar select:hover, .feed-bar button:focus-visible { background: var(--accent); }
+.feed-bar .markers-toggle[aria-pressed=false] { color: #96a4be; }
+.freeze[aria-pressed=false] .resume-icon, .freeze[aria-pressed=true] .pause-icon { display: none; }
+@media (max-width: 405px) {
+  .feed-bar { padding-inline: .35rem; gap: 1px; }
+  .feed-bar button, .feed-bar select { min-width: 32px; }
+  .feed-bar select { padding: 0 .15rem; }
 }

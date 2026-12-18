@@ -31,6 +31,7 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         stop, outage = Event(), Event()
         allow_analysis = Event()
         requested_rates = set()
+        originals = {}
 
         class SlowCar(Car):
             def vehicles(self, frame):
@@ -53,6 +54,7 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
                 self.end_headers()
                 frame = np.full((160, 240, 3), 60 if first else 170, np.uint8)
                 jpeg = cv2.imencode(".jpg", frame)[1].tobytes()
+                originals[query["monitor"][0]] = jpeg
                 while not stop.wait(0.06) and not (first and outage.is_set()):
                     self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
 
@@ -102,6 +104,11 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         await wait_for("/entries", "А123ВС 77")
         entries = await wait_for("/entries", "Х456МТ 196")
         self.assertEqual(entries.text.count('class="plate"'), 2)
+        # A separate overlay keeps even confirmed plates out of the original JPEG.
+        original = await client.get(first + "&quality=source&overlay=separate")
+        self.assertEqual(original.content, originals["1"])
+        self.assertIn("A123BC77", original.headers["X-Vehicles"])
+        self.assertEqual(original.headers["cache-control"], "no-store")
         for url in (first, second):
             result = await client.get(url)
             self.assertEqual(result.headers["content-type"], "image/jpeg")
