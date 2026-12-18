@@ -122,7 +122,15 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         outage.clear()
         await wait_for("/entries", "А123ВС 77</span>", count=2)
         self.assertEqual((await client.get(first)).status_code, 200)
-        self.assertEqual([c["state"] for c in (await client.get("/camera-status")).json()], ["live", "live"])
+        status = await client.get("/camera-status")
+        self.assertNotIn("private", status.text)
+        recovered, uninterrupted = status.json()
+        self.assertEqual([recovered["state"], uninterrupted["state"]], ["live", "live"])
+        self.assertGreaterEqual(recovered["reconnects"], 2)
+        self.assertIn("HTTP 503", recovered["last_failure"])
+        self.assertEqual(uninterrupted["reconnects"], 0)
+        self.assertGreater(uninterrupted["input_fps"], uninterrupted["analysis_fps"])
+        self.assertGreater(uninterrupted["preview_fps"], uninterrupted["analysis_fps"])
 
     def test_short_vpn_stall_recovers_on_the_same_connection(self):
         stop, resume = Event(), Event()

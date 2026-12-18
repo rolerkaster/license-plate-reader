@@ -60,7 +60,16 @@
         <h2>{{ camera.name }}</h2>
         <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
         <small class="performance">{{ camera.performance }}</small>
-        <small class="interruptions" {% if not camera.reconnects %}hidden{% endif %}>Сбоев за сеанс · {{ camera.reconnects }}</small>
+        {% if camera.input_fps is defined %}
+        <details class="diagnostics">
+          <summary>Диагностика <span class="interruptions">{% if camera.reconnects %}· сбоев {{ camera.reconnects }}{% endif %}</span></summary>
+          <dl>
+            <div><dt>Входящий поток</dt><dd class="input-rate">{{ camera.input_fps }} кадр/с</dd></div>
+            <div><dt>Обновление в браузере</dt><dd class="browser-rate">—</dd></div>
+            <div><dt>Последний сбой</dt><dd class="last-failure">{{ camera.last_failure or 'Сбоев не было' }}</dd></div>
+          </dl>
+        </details>
+        {% endif %}
       </article>
       {% endfor %}
     </section>

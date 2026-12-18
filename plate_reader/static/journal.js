@@ -131,9 +131,12 @@ async function refresh() {
         state.dataset.state = camera.state;
         state.textContent = camera.label;
         card.querySelector('.performance').textContent = camera.performance;
-        const interruptions = card.querySelector('.interruptions');
-        interruptions.hidden = !camera.reconnects;
-        if (camera.reconnects) interruptions.textContent = 'Сбоев за сеанс · ' + camera.reconnects;
+        const diagnostics = card.querySelector('.diagnostics');
+        if (diagnostics) {
+          diagnostics.querySelector('.interruptions').textContent = camera.reconnects ? '· сбоев ' + camera.reconnects : '';
+          diagnostics.querySelector('.input-rate').textContent = camera.input_fps.toFixed(1) + ' кадр/с';
+          diagnostics.querySelector('.last-failure').textContent = camera.last_failure || 'Сбоев не было';
+        }
       }
       if (rows !== undefined && rows !== lastEntries && canRefreshEntries()) {
         const focused = document.activeElement.closest('tr[data-id]')?.dataset.id;
@@ -177,9 +180,15 @@ function showFrames(img) {
       expand.setAttribute('aria-label', expand.title + ' · ' + card.querySelector('h2').textContent);
     };
   }
+  const rate = card.querySelector('.browser-rate');
   let tag;
+  let frames = 0;
+  let started = performance.now();
   async function requestFrame() {
     if (monitorView.hidden || document.hidden) {
+      started = performance.now();
+      frames = 0;
+      if (rate) rate.textContent = '—';
       setTimeout(requestFrame, 500);
       return;
     }
@@ -196,6 +205,7 @@ function showFrames(img) {
           await img.decode();
           img.hidden = false;
           tag = response.headers.get('ETag');
+          frames++;
         } finally {
           URL.revokeObjectURL(url);
         }
@@ -204,6 +214,12 @@ function showFrames(img) {
       img.hidden = true;
       tag = null;
       message.textContent = 'Не удалось получить кадр';
+    }
+    const now = performance.now();
+    if (rate && now - started >= 3000) {
+      rate.textContent = (frames * 1000 / (now - started)).toFixed(1) + ' кадр/с';
+      frames = 0;
+      started = now;
     }
     if (tag && ['done', 'error'].includes(state.dataset.state)) return;
     setTimeout(requestFrame, !tag ? 750 : 0);
