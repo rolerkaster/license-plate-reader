@@ -3,14 +3,14 @@
   <p class="hint">Распознавание российских госномеров на фото и видео</p>
   <div class="panel scan-panel">
     <input type="file" id="file-input" hidden accept=".jpg,.jpeg,.png,.bmp,.webp,.mp4,.mov,.avi,.mkv,.webm">
-    <div id="drop-zone" data-url="{{ url_for('recognize') }}" data-csrf="{{ csrf }}">
+    <div id="drop-zone" data-max-bytes="{{ max_upload_bytes }}" data-url="{{ url_for('recognize') }}" data-csrf="{{ csrf }}">
       <svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <path d="M7 17v-6a4 4 0 0 1 4-4h6m14 0h6a4 4 0 0 1 4 4v6m0 14v6a4 4 0 0 1-4 4h-6m-14 0h-6a4 4 0 0 1-4-4v-6M24 33V15m-7 7 7-7 7 7"/>
       </svg>
       <h2>Перетащите фото или видео</h2>
       <p class="hint">Или вставьте из буфера обмена <kbd>Ctrl</kbd> + <kbd>V</kbd></p>
       <button id="choose" type="button">Выбрать файл</button>
-      <small>JPG, PNG, BMP, WebP · MP4, MOV, AVI, MKV, WebM · до 200 МБ</small>
+      <small>JPG, PNG, BMP, WebP · MP4, MOV, AVI, MKV, WebM · до {{ max_upload_bytes // (1024 * 1024) }} МиБ</small>
     </div>
     <div id="scan-detail" hidden>
       <div class="file-bar">

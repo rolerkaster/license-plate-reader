@@ -199,6 +199,7 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
              "cameras": cameras, "statuses": camera_status, "csrf": csrf_token(request),
              "has_previews": bool(previews), "video": playing is not None,
+             "max_upload_bytes": MAX_UPLOAD_BYTES,
              "can_upload": models is not None and settings is not None,
              "playing": playing is not None and playing.is_set()},
         )

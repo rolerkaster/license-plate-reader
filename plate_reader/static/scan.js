@@ -2,6 +2,8 @@ const monitorPanel = document.getElementById('monitor');
 const filePanel = document.getElementById('file');
 const tabs = document.querySelectorAll('.tabs a');
 const zone = document.getElementById('drop-zone');
+const maxBytes = Number(zone.dataset.maxBytes);
+const tooLarge = `Выберите файл до ${maxBytes / (1024 * 1024)} МиБ.`;
 const chooser = document.getElementById('file-input');
 const detail = document.getElementById('scan-detail');
 const clearFile = document.getElementById('clear-file');
@@ -119,7 +121,7 @@ async function scanFile(file) {
   const controller = new AbortController();
   currentScan = controller;
   try {
-    if (file.size > 200 * 1024 * 1024) throw new Error('Выберите файл до 200 МБ.');
+    if (file.size > maxBytes) throw new Error(tooLarge);
     if (!file.size) throw new Error('Файл пуст.');
     showFile(file);
     const response = await fetch(zone.dataset.url, {
@@ -130,7 +132,7 @@ async function scanFile(file) {
       location.assign(response.url);
       return;
     }
-    if (response.status === 413) throw new Error('Выберите файл до 200 МБ.');
+    if (response.status === 413) throw new Error(tooLarge);
     if (response.status === 409) throw new Error('Уже идёт проверка. Повторите через несколько секунд.');
     if (response.status === 415) throw new Error('Формат файла не поддерживается.');
     if (!response.ok) throw new Error('Не удалось загрузить файл. Обновите страницу и повторите.');

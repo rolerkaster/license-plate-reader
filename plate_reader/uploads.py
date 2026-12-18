@@ -3,18 +3,21 @@
 import base64
 import json
 from collections.abc import Generator
+from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from .config import Settings
+from .models import Box, PlateReading
 from .plates import PLATE, display_plate
 from .preview import Preview
-from .tracking import RecognitionBackend
+from .tracking import RecognitionBackend, overlap
 from .video import video_frames
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+SAME_PLATE_OVERLAP = 0.4
 
 
 def media_type(path: Path) -> str | None:
@@ -44,34 +47,55 @@ def samples(path: Path, kind: str, settings: Settings) -> Generator[tuple[float 
         yield None, image
 
 
+def frame_readings(image: np.ndarray, models: RecognitionBackend, threshold: float) -> list[PlateReading]:
+    # A close-up may show the plate but too little of the vehicle for YOLOX.
+    height, width = image.shape[:2]
+    boxes = dict.fromkeys([*models.vehicles(image), (0, 0, width, height)])
+    readings = [r for box in boxes for r in models.readings(image, box)
+                if r.score >= threshold and PLATE.fullmatch(r.text)]
+    best: dict[str, PlateReading] = {}
+    for reading in readings:
+        # A vehicle crop and the full scene can disagree on the same physical
+        # plate. Neither text is safe to show, even if one has a higher score.
+        if any(other.text != reading.text and overlap(reading.box, other.box) >= SAME_PLATE_OVERLAP
+               for other in readings):
+            continue
+        if reading.text not in best or reading.score > best[reading.text].score:
+            best[reading.text] = reading
+    return list(best.values())
+
+
+@dataclass(frozen=True)
+class VideoCandidate:
+    last_seen: float
+    count: int
+    box: Box
+
+
 def scan(path: Path, kind: str, models: RecognitionBackend, settings: Settings) -> Generator[str]:
     confirmed = set()
-    candidates = {}
+    candidates: dict[str, VideoCandidate] = {}
     frames = 0
     try:
         for seconds, image in samples(path, kind, settings):
             frames += 1
-            height, width = image.shape[:2]
-            # A close-up may show the plate but too little of the vehicle for YOLOX.
-            boxes = dict.fromkeys([*models.vehicles(image), (0, 0, width, height)])
-            best = {}
-            for box in boxes:
-                for reading in models.readings(image, box):
-                    text = reading.text
-                    if (text in confirmed or reading.score < settings.ocr_confidence
-                            or not PLATE.fullmatch(text)):
-                        continue
-                    if text not in best or reading.score > best[text].score:
-                        best[text] = reading
-
-            # Different crops of the same frame are never independent confirmations.
+            readings = frame_readings(image, models, settings.ocr_confidence)
             if seconds is not None:
-                candidates = {key: value for key, value in candidates.items() if seconds - value[0] <= 2}
-            for text, reading in best.items():
-                _, count = candidates.get(text, (seconds, 0))
-                if seconds is not None and count + 1 < settings.confirmation_frames:
-                    candidates[text] = seconds, count + 1
+                candidates = {
+                    text: candidate for text, candidate in candidates.items()
+                    if seconds - candidate.last_seen <= 2
+                    and not any(r.text != text and overlap(r.box, candidate.box) >= SAME_PLATE_OVERLAP
+                                for r in readings)
+                }
+            for reading in readings:
+                text = reading.text
+                if text in confirmed:
                     continue
+                if seconds is not None:
+                    count = candidates[text].count + 1 if text in candidates else 1
+                    if count < settings.confirmation_frames:
+                        candidates[text] = VideoCandidate(seconds, count, reading.box)
+                        continue
                 x, y, right, bottom = reading.box
                 crop = image[y:bottom, x:right]
                 if crop.shape[1] > 640:

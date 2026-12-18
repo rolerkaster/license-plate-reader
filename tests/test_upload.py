@@ -34,7 +34,8 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(self.folder / "journal.sqlite3")
         operator, password = Operator.temporary()
-        app = create_app(journal, operator, list, models=CloseUp(), settings=Settings(()))
+        self.models = CloseUp()
+        app = create_app(journal, operator, list, models=self.models, settings=Settings(()))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="http://127.0.0.1"))
         self.assertEqual((await self.client.post("/recognize", content=b"test")).status_code, 302)
@@ -42,7 +43,24 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         csrf = page.text.split('name="csrf" value="')[1].split('"')[0]
         await self.client.post("/login", data={"username": "operator", "password": password, "csrf": csrf})
         page = await self.client.get("/")
+        self.assertIn('data-max-bytes="209715200"', page.text)
+        self.assertIn("до 200 МиБ", page.text)
         self.headers = {"X-CSRF-Token": page.text.split('name="csrf" value="')[1].split('"')[0]}
+
+    async def test_conflicting_readings_at_the_same_position_are_not_two_cars(self):
+        car = (5, 65, 230, 160)
+        self.models.vehicles = lambda frame: [car]
+
+        def detect(frame, box):
+            if box == car:
+                return [PlateReading("А123ВС77", (30, 100, 210, 140), 0.99)]
+            return [PlateReading("А128ВС77", (32, 99, 208, 142), 0.97),
+                    PlateReading("Х456МТ196", (50, 20, 200, 60), 0.89)]
+
+        self.models.readings = detect
+        image = cv2.imencode(".png", np.full((160, 240, 3), 155, np.uint8))[1]
+        result = await self.client.post("/recognize", headers=self.headers, content=image.tobytes())
+        self.assertEqual([r["plate"] for r in events(result) if "plate" in r], ["Х456МТ 196"])
 
     async def test_closeup_photo_returns_only_confident_readings_without_creating_a_passage(self):
         photo = cv2.imencode(".png", np.random.default_rng(42).integers(256, size=(160, 240, 3), dtype=np.uint8))[1]
@@ -77,6 +95,23 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(results[-1]["done"])
         self.assertEqual(results[-1]["frames"], 6)
         self.assertIn("Записей пока нет.", (await self.client.get("/entries")).text)
+
+    async def test_alternating_region_at_one_position_never_confirms_either_version(self):
+        path = self.folder / "conflict.avi"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"MJPG"), 6, (240, 160))
+        try:
+            for value in (50, 180, 50, 180):
+                writer.write(np.full((160, 240, 3), value, np.uint8))
+        finally:
+            writer.release()
+
+        def detect(frame, box):
+            plate = "А123ВС77" if frame[0, 0, 0] < 128 else "А123ВС777"
+            return [PlateReading(plate, (30, 100, 210, 140), 0.96)]
+
+        self.models.readings = detect
+        response = await self.client.post("/recognize", headers=self.headers, content=path.read_bytes())
+        self.assertEqual([r["plate"] for r in events(response) if "plate" in r], [])
 
     async def test_rejects_bad_files_and_recovers_for_empty_scene(self):
         response = await self.client.post("/recognize", headers=self.headers, content=b"#EXTM3U")
