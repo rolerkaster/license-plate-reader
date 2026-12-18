@@ -1,15 +1,17 @@
 import json
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from threading import Event
-from typing import Protocol
+from tempfile import TemporaryDirectory
+from threading import Event, Lock
+from typing import Annotated, Protocol
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.datastructures import MutableHeaders
@@ -18,9 +20,12 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from werkzeug.security import check_password_hash, generate_password_hash
 
+from .config import Settings
 from .journal import Journal, Search
 from .plates import display_plate, normalize
 from .preview import Preview
+from .tracking import RecognitionBackend
+from .uploads import MAX_UPLOAD_BYTES, media_type, scan
 
 WEB_DIR = Path(__file__).resolve().parent
 MAX_FORM_BYTES = 16_384
@@ -86,7 +91,7 @@ class JournalHeadersMiddleware:
                     headers["Cache-Control"] = "no-store"
                 headers["X-Content-Type-Options"] = "nosniff"
                 headers["Content-Security-Policy"] = (
-                    "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+                    "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
                 )
             await send(message)
 
@@ -98,7 +103,8 @@ class PreviewSource(Protocol):
 
 
 def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]], *,
-               previews: Mapping[str, PreviewSource] | None = None, playing: Event | None = None) -> FastAPI:
+               previews: Mapping[str, PreviewSource] | None = None, playing: Event | None = None,
+               models: RecognitionBackend | None = None, settings: Settings | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, redirect_slashes=False, max_body_size=MAX_FORM_BYTES)
     app.add_middleware(SessionMiddleware, secret_key=operator.secret_key, same_site="strict", max_age=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"], www_redirect=False)
@@ -133,6 +139,34 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
             request, "login.html", {"csrf": csrf_token(request), "error": error}, status_code=401 if error else 200
         )
 
+    upload_lock = Lock()
+
+    async def upload(request: Request):
+        if models is None or settings is None:
+            raise HTTPException(404)
+        token = request.headers.get("X-CSRF-Token", "")
+        if not secrets.compare_digest(token.encode(), csrf_token(request).encode()):
+            raise HTTPException(400)
+        if not upload_lock.acquire(blocking=False):
+            raise HTTPException(409, "Уже идёт проверка файла.")
+        try:
+            with TemporaryDirectory() as directory:
+                path = Path(directory) / "upload"
+                with path.open("wb") as target:
+                    async for chunk in request.stream():
+                        await run_in_threadpool(target.write, chunk)
+                kind = media_type(path)
+                if not kind:
+                    raise HTTPException(415, "Неизвестный формат файла.")
+                with closing(scan(path, kind, models, settings)) as results:
+                    yield results
+        finally:
+            upload_lock.release()
+
+    @protected.post("/recognize", max_body_size=MAX_UPLOAD_BYTES)
+    async def recognize(results: Annotated[Iterator[str], Depends(upload)]) -> Response:
+        return StreamingResponse(results, media_type="application/x-ndjson")
+
     @protected.post("/logout")
     async def logout(request: Request) -> RedirectResponse:
         await checked_form(request)
@@ -165,6 +199,7 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
              "cameras": cameras, "statuses": camera_status, "csrf": csrf_token(request),
              "has_previews": bool(previews), "video": playing is not None,
+             "can_upload": models is not None and settings is not None,
              "playing": playing is not None and playing.is_set()},
         )
 

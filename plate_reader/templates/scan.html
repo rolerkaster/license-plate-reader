@@ -1,0 +1,40 @@
+<section id="file" class="scan" aria-labelledby="scan-title" {% if statuses %}hidden{% endif %}>
+  <h1 id="scan-title">Проверка файла</h1>
+  <p class="hint">Распознавание российских госномеров на фото и видео</p>
+  <div class="panel scan-panel">
+    <input type="file" id="file-input" hidden accept=".jpg,.jpeg,.png,.bmp,.webp,.mp4,.mov,.avi,.mkv,.webm">
+    <div id="drop-zone" data-url="{{ url_for('recognize') }}" data-csrf="{{ csrf }}">
+      <svg width="48" height="48" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M7 17v-6a4 4 0 0 1 4-4h6m14 0h6a4 4 0 0 1 4 4v6m0 14v6a4 4 0 0 1-4 4h-6m-14 0h-6a4 4 0 0 1-4-4v-6M24 33V15m-7 7 7-7 7 7"/>
+      </svg>
+      <h2>Перетащите фото или видео</h2>
+      <p class="hint">Или вставьте из буфера обмена <kbd>Ctrl</kbd> + <kbd>V</kbd></p>
+      <button id="choose" type="button">Выбрать файл</button>
+      <small>JPG, PNG, BMP, WebP · MP4, MOV, AVI, MKV, WebM · до 200 МБ</small>
+    </div>
+    <div id="scan-detail" hidden>
+      <div class="file-bar">
+        <strong id="file-name"></strong>
+        <button type="button" class="secondary" id="clear-file">Отменить</button>
+      </div>
+      <div class="scan-grid">
+        <div class="media">
+          <img hidden alt="Загруженное фото">
+          <video hidden controls muted playsinline preload="metadata"></video>
+          <span hidden>Предпросмотр недоступен в этом браузере</span>
+        </div>
+        <div class="results">
+          <h2>Результаты</h2>
+          <p id="scan-status" role="status"></p>
+          <ol id="readings"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+  <p class="hint privacy">
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+      <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>
+    </svg>
+    Файл обрабатывается локально. Результаты не попадут в журнал проездов.
+  </p>
+</section>

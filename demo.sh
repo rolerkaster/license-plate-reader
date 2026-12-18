@@ -12,6 +12,11 @@ if [[ ! -x "$root/.venv/bin/python" ]]; then
     exit 1
 fi
 
+if [[ ${1:-} == --files && $# == 1 ]]; then
+    cd -- "$root"
+    exec .venv/bin/python -m plate_reader demo --ocr lddl-ru --rectify
+fi
+
 videos=()
 for file in "$@"; do
     if [[ "$file" =~ ^[A-Za-z]: ]] && command -v wslpath >/dev/null; then
@@ -29,8 +34,8 @@ if (( $# == 0 )); then
     videos=(data/demo/photos-1.mp4 data/demo/photos-2.mp4)
     if [[ ! -e "${videos[0]}" && ! -e "${videos[1]}" ]]; then
         if [[ ! -f data/assessment/2026-12-16/release/blind/after/sample.csv ]]; then
-            echo 'Нет локального набора фотографий. Запустите bash demo.sh с путём к своему видео.' >&2
-            exit 1
+            echo 'Демонстрационные видео не найдены. Загрузите фото или видео в браузере.'
+            exec .venv/bin/python -m plate_reader demo --ocr lddl-ru --rectify
         fi
         .venv/bin/python scripts/make_demo_videos.py
     fi

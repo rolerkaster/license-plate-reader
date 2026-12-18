@@ -59,14 +59,18 @@ def demo(photos: Path | None, videos: list[Path] | None, port: int, settings: Se
         operator, password = Operator.temporary()
         if photos is not None:
             status = photo_status(photos, settings, models, journal)
-            app = create_app(journal, operator, lambda: [status])
-        else:
+            app = create_app(journal, operator, lambda: [status], models=models, settings=settings)
+        elif videos:
             playing = Event()
             players = [stack.enter_context(VideoPlayer(path, i, settings, models, journal, playing))
-                       for i, path in enumerate(videos or [], 1)]
+                       for i, path in enumerate(videos, 1)]
             app = create_app(journal, operator, lambda: [player.status() for player in players],
-                             previews={p.camera.id: p for p in players}, playing=playing)
+                             previews={p.camera.id: p for p in players}, playing=playing,
+                             models=models, settings=settings)
             print("Войдите в журнал и нажмите «Запустить».")
+        else:
+            app = create_app(journal, operator, list, models=models, settings=settings)
+            print("Войдите и выберите фото или видео для проверки.")
         print(f"http://127.0.0.1:{port}/  operator  {password}", flush=True)
         uvicorn.run(app, host="127.0.0.1", port=port,
                     proxy_headers=False, access_log=False, log_config=None)

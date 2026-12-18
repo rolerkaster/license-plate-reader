@@ -52,7 +52,7 @@ def serve(args: argparse.Namespace) -> None:
     models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
     workers = [CameraWorker(camera, settings, models, journal) for camera in settings.cameras]
     app = create_app(journal, operator, lambda: [worker.status() for worker in workers],
-                     previews={w.camera.id: w for w in workers})
+                     previews={w.camera.id: w for w in workers}, models=models, settings=settings)
     stop = Event()
     caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
     try:
@@ -110,7 +110,7 @@ def main() -> None:
     live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
     live.add_argument("--port", type=int, default=8080)
     preview = commands.add_parser("demo", help="Распознать видео или фотографии во временном журнале")
-    source = preview.add_mutually_exclusive_group(required=True)
+    source = preview.add_mutually_exclusive_group()
     source.add_argument("--photos", type=Path)
     source.add_argument("--video", type=Path, nargs="+", help="Один или два локальных видеофайла")
     preview.add_argument("--port", type=int, default=8081)

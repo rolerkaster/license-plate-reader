@@ -1,3 +1,4 @@
+const monitorView = document.getElementById('monitor');
 const entries = document.getElementById('entries');
 const refreshError = document.getElementById('refresh-error');
 const cards = new Map(Array.from(document.querySelectorAll('[data-camera]'), card => [card.dataset.camera, card]));
@@ -87,7 +88,7 @@ function step(direction) {
 previous.addEventListener('click', () => step(-1));
 next.addEventListener('click', () => step(1));
 document.addEventListener('keydown', event => {
-  if (!preview.open || event.target.closest('form') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (monitorView.hidden || !preview.open || event.target.closest('form') || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === 'Escape') dismiss();
   if (event.key === 'ArrowLeft') step(-1);
   if (event.key === 'ArrowRight') step(1);
@@ -116,7 +117,7 @@ function canRefreshEntries() {
 
 async function refresh() {
   try {
-    if (document.visibilityState === 'visible') {
+    if (!monitorView.hidden && !document.hidden) {
       const results = [get('/camera-status').then(response => response.json())];
       if (page <= 1 && canRefreshEntries()) {
         results.push(get('/entries' + location.search).then(response => response.text()));
@@ -130,6 +131,9 @@ async function refresh() {
         state.dataset.state = camera.state;
         state.textContent = camera.label;
         card.querySelector('.performance').textContent = camera.performance;
+        const interruptions = card.querySelector('.interruptions');
+        interruptions.hidden = !camera.reconnects;
+        if (camera.reconnects) interruptions.textContent = 'Сбоев за сеанс · ' + camera.reconnects;
       }
       if (rows !== undefined && rows !== lastEntries && canRefreshEntries()) {
         const focused = document.activeElement.closest('tr[data-id]')?.dataset.id;
@@ -175,7 +179,7 @@ function showFrames(img) {
   }
   let tag;
   async function requestFrame() {
-    if (document.hidden) {
+    if (monitorView.hidden || document.hidden) {
       setTimeout(requestFrame, 500);
       return;
     }

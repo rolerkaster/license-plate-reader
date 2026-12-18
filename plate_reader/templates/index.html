@@ -2,22 +2,39 @@
 {% block body %}
 <header class="top">
   <div class="layout top-content">
-    <strong class="brand">
-      <svg width="30" height="30" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <path d="M4 10V6h5m14 0h5v4m0 12v4h-5M9 26H4v-4"/>
-        <rect x="4" y="11" width="24" height="10" rx="2"/><path d="M9 16h8m5 0h1"/>
-      </svg>
-      Журнал проездов
-    </strong>
+    {% include 'brand.html' %}
+    {% if can_upload and statuses %}
+    <nav class="tabs" aria-label="Разделы">
+      <a href="#monitor" aria-current="page">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/>
+        </svg>
+        {{ 'Камеры' if has_previews else 'Журнал' }}
+      </a>
+      <a href="#file">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 15V3m-5 5 5-5 5 5M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/>
+        </svg>
+        Проверка файла
+      </a>
+    </nav>
+    {% endif %}
     <form method="post" action="{{ url_for('logout') }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="quiet" type="submit">Выйти</button>
+      <button class="quiet" type="submit">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 4H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5m5-13 5 5-5 5m5-5H9"/>
+        </svg>
+        Выйти
+      </button>
     </form>
   </div>
 </header>
-<main class="layout main">
+<main class="layout">
+  {% if can_upload %}{% include 'scan.html' %}{% endif %}
+  <div id="monitor" class="main" {% if can_upload and not statuses %}hidden{% endif %}>
   <div class="heading">
-    <h1>{% if video %}Распознавание на видео{% elif has_previews %}Камеры в реальном времени{% else %}Распознанные номера{% endif %}</h1>
+    <h1>{% if video %}Локальные видео{% elif has_previews %}Камеры{% else %}Распознанные номера{% endif %}</h1>
     {% if video %}
     <form method="post" id="playback" action="{{ url_for('playback') }}">
       <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -43,14 +60,16 @@
         <h2>{{ camera.name }}</h2>
         <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
         <small class="performance">{{ camera.performance }}</small>
+        <small class="interruptions" {% if not camera.reconnects %}hidden{% endif %}>Сбоев за сеанс · {{ camera.reconnects }}</small>
       </article>
       {% endfor %}
     </section>
     {% if has_previews %}
-    <p class="legend">Жёлтая рамка — автомобиль обнаружен. Зелёная — номер подтверждён.
+    <p class="legend"><span>Автомобиль</span><span>Номер подтверждён</span>
       {% if video %}В журнале указано время обработки. Записи временные.{% endif %}</p>
     {% endif %}
   </div>
+  <h2 class="journal-title">Журнал проездов</h2>
   <form method="get" class="panel filters" action="{{ url_for('index') }}">
     <label>Госномер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
     <label>Камера
@@ -91,6 +110,8 @@
       </div>
     </dialog>
   </div>
+  </div>
 </main>
+{% if can_upload %}<script src="{{ url_for('static', path='/scan.js') }}" defer></script>{% endif %}
 <script src="{{ url_for('static', path='/journal.js') }}" defer></script>
 {% endblock %}
