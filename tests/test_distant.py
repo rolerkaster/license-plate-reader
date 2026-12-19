@@ -16,6 +16,41 @@ CAR = (380, 80, 660, 270)
 
 
 class DistantTest(unittest.TestCase):
+    def test_confirmed_sign_is_replaced_only_after_fresh_agreement(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        camera = Camera("a", "Въезд")
+        models = Mock()
+        models.vehicles.return_value = []
+        reader = PassageReader(camera, models, Settings((camera,)))
+        other = PlateReading("Х456МТ77", PLATE.box, .99)
+        entries = []
+        with patch("plate_reader.tracking.stroke_windows", return_value=[(440, 180, 590, 240)]):
+            # One contradictory reading must hide the old label without creating
+            # a passage. Two matching readings can replace it in the same spot.
+            for i, reading in enumerate([PLATE, PLATE, other, PLATE, PLATE, other, other, PLATE, PLATE]):
+                models.readings.return_value = [reading]
+                reader.process(frame, i / 2, i / 2, lambda i=i: i / 2, entries.append)
+                expected = reading.text if i in (1, 4, 6, 8) else ""
+                self.assertEqual(Preview.annotations(reader), ((PLATE.box, expected),))
+        self.assertEqual([(e.plate, e.appeared_at, e.read_at) for e in entries],
+                         [(PLATE.text, None, .5), (other.text, None, 3), (PLATE.text, None, 4)])
+
+    def test_conflicting_overlapping_window_readings_never_select_the_first_plate(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        camera = Camera("a", "Въезд")
+        models = Mock()
+        models.vehicles.return_value = []
+        reader = PassageReader(camera, models, Settings((camera,)))
+        other = PlateReading("А123ВС197", (472, 201, 539, 222), .99)
+        entries = []
+        windows = [(440, 180, 590, 240), (430, 175, 580, 240)]
+        with patch("plate_reader.tracking.stroke_windows", return_value=windows):
+            for i in range(2):
+                models.readings.side_effect = [[PLATE], [other]]
+                reader.process(frame, i / 2, i / 2, lambda i=i: i / 2, entries.append)
+        self.assertEqual(entries, [])
+        self.assertEqual(Preview.annotations(reader), ())
+
     def test_shadow_in_a_bright_scene_can_be_read_without_a_vehicle_outline(self):
         frame = np.full((720, 1280, 3), 240, np.uint8)
         frame[80:270, 380:660] = 20

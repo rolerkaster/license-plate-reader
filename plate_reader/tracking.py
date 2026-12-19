@@ -16,6 +16,7 @@ from .reading import Box, PlateReading
 
 STATIONARY_OVERLAP = 0.85
 RECONNECT_WINDOW = 60
+SAME_PLATE_OVERLAP = 0.4
 
 
 class RecognitionBackend(Protocol):
@@ -109,7 +110,7 @@ class Track:
     velocity: tuple[float, float] = (0, 0)
     candidate: Candidate | None = None
     recorded: bool = False
-    before_gap: ConfirmedPosition | None = None
+    prior_confirmation: ConfirmedPosition | None = None
     plate_only: bool = False
     confirmed_patch: PlatePatch | None = None
 
@@ -120,8 +121,8 @@ class Track:
         self.velocity = ((x - old_x) / delta, (y - old_y) / delta)
         self.box = box
         self.last_seen = frame_time
-        if self.before_gap and overlap(self.before_gap.box, box) < STATIONARY_OVERLAP:
-            self.before_gap = None
+        if self.prior_confirmation and overlap(self.prior_confirmation.box, box) < STATIONARY_OVERLAP:
+            self.prior_confirmation = None
 
     def leaving(self, width: int, height: int) -> bool:
         x1, y1, x2, y2 = self.box
@@ -142,6 +143,18 @@ def overlap(first, second) -> float:
     intersection = max(0, min(x2, a2) - max(x1, a1)) * max(0, min(y2, b2) - max(y1, b1))
     union = (x2 - x1) * (y2 - y1) + (a2 - a1) * (b2 - b1) - intersection
     return intersection / union if union else 0
+
+
+def unambiguous_readings(readings: list[PlateReading]) -> list[PlateReading]:
+    """Reject conflicting crops of the same sign before selecting the clearest reading."""
+    best: dict[str, PlateReading] = {}
+    for reading in readings:
+        if any(other.text != reading.text and overlap(reading.box, other.box) >= SAME_PLATE_OVERLAP
+               for other in readings):
+            continue
+        if reading.text not in best or reading.score > best[reading.text].score:
+            best[reading.text] = reading
+    return list(best.values())
 
 
 def similarity(track: Track, box: Box, frame_time: float) -> float:
@@ -280,7 +293,7 @@ class PassageReader:
             elif reconnected or gap > self.settings.occlusion_seconds:
                 limit = RECONNECT_WINDOW if reconnected else self.settings.stream_timeout_seconds
                 for track in self.visible:
-                    position = track.before_gap
+                    position = track.prior_confirmation
                     if track.recorded and track.candidate:
                         position = ConfirmedPosition(track.box, track.candidate.text, track.last_seen)
                     if position and frame_time - position.seen_at <= limit:
@@ -319,7 +332,7 @@ class PassageReader:
                 connection: int | None = None) -> int:
         height, width = frame.shape[:2]
         boxes = self.detect_vehicles(frame)
-        isolated: dict[Box, PlateReading] = {}
+        proposals = []
         for window in stroke_windows(frame):
             cx, cy = center(window)
             if any(x <= cx < right and y <= cy < bottom for x, y, right, bottom in boxes):
@@ -327,9 +340,9 @@ class PassageReader:
             for reading in self.models.readings(frame, window):
                 if (reading.score >= self.settings.ocr_confidence and PLATE.fullmatch(reading.text)
                         and plate_center_in_box(reading, window)
-                        and not any(plate_center_in_box(reading, box) for box in boxes)
-                        and not any(overlap(reading.box, other) >= .4 for other in isolated)):
-                    isolated[reading.box] = reading
+                        and not any(plate_center_in_box(reading, box) for box in boxes)):
+                    proposals.append(reading)
+        isolated = {r.box: r for r in unambiguous_readings(proposals)}
 
         @cache
         def read_plate(box: Box) -> PlateReading | None:
@@ -351,10 +364,16 @@ class PassageReader:
         saved = 0
         for track in self.visible:
             if track.recorded:
-                continue
+                if not track.plate_only or not track.candidate or isolated[track.box].text == track.candidate.text:
+                    continue
+                # Another sign can occupy the same pixels between sparse frames.
+                # Hide the old label but avoid a duplicate after a single misread.
+                track.prior_confirmation = ConfirmedPosition(track.box, track.candidate.text, frame_time)
+                track.recorded = False
+                track.confirmed_patch = None
             matches = [item for item in before_gap if overlap(item.box, track.box) >= STATIONARY_OVERLAP]
             if len(matches) == 1:
-                track.before_gap = matches[0]
+                track.prior_confirmation = matches[0]
             reading = read_plate(track.box)
             if reading is None:
                 continue
@@ -375,7 +394,7 @@ class PassageReader:
             candidate.last_seen = frame_time
             if candidate.count >= self.settings.confirmation_frames:
                 track.confirmed_patch = PlatePatch(reading.box, PlatePatch.sample(frame, reading.box))
-                if track.before_gap and candidate.text == track.before_gap.text:
+                if track.prior_confirmation and candidate.text == track.prior_confirmation.text:
                     track.recorded = True
                     continue
                 save(Recognition(self.camera.id, self.camera.name, candidate.text, track.appeared_at,

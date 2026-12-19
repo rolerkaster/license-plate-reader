@@ -15,13 +15,19 @@ from .plates import PLATE, display_plate
 from .preview import Preview
 from .proposals import sign_windows, stroke_windows
 from .reading import Box, PlateReading
-from .tracking import RecognitionBackend, overlap, plate_center_in_box, snapshot_jpeg
+from .tracking import (
+    SAME_PLATE_OVERLAP,
+    RecognitionBackend,
+    overlap,
+    plate_center_in_box,
+    snapshot_jpeg,
+    unambiguous_readings,
+)
 from .video import video_frames
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_CROP_WIDTH = 1280
 MAX_COMPARISON_BYTES = 32 * 1024 * 1024
-SAME_PLATE_OVERLAP = 0.4
 log = logging.getLogger(__name__)
 
 
@@ -66,16 +72,7 @@ def frame_readings(image: np.ndarray, models: RecognitionBackend, threshold: flo
         for box in [*sign_windows(image), *stroke_windows(image)]:
             if box not in boxes and not any(plate_center_in_box(r, box) for r in readings):
                 search(box)
-    best: dict[str, PlateReading] = {}
-    for reading in readings:
-        # A vehicle crop and the full scene can disagree on the same physical
-        # plate. Neither text is safe to show, even if one has a higher score.
-        if any(other.text != reading.text and overlap(reading.box, other.box) >= SAME_PLATE_OVERLAP
-               for other in readings):
-            continue
-        if reading.text not in best or reading.score > best[reading.text].score:
-            best[reading.text] = reading
-    return list(best.values())
+    return unambiguous_readings(readings)
 
 
 @dataclass(frozen=True)
