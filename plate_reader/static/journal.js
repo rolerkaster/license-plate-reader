@@ -6,6 +6,7 @@ const page = Number(new URLSearchParams(location.search).get('page')) || 1;
 const preview = document.getElementById('preview');
 const photo = preview.querySelector('.photo');
 const image = photo.querySelector('img');
+const snapshotSize = document.getElementById('snapshot-size');
 const unavailable = photo.querySelector('span');
 const previous = document.getElementById('previous');
 const next = document.getElementById('next');
@@ -27,6 +28,7 @@ function selectRecord(row) {
   document.getElementById('appeared').textContent = appeared.textContent;
   document.getElementById('read').textContent = read.textContent;
   photo.href = row.querySelector('.snapshot').href;
+  snapshotSize.textContent = '—';
   unavailable.hidden = true;
   image.hidden = false;
   image.src = photo.href;
@@ -55,7 +57,12 @@ function syncPreview() {
   }
 }
 
+image.addEventListener('load', () => {
+  snapshotSize.textContent = image.naturalWidth + ' × ' + image.naturalHeight + ' пикс.';
+});
+
 image.addEventListener('error', () => {
+  snapshotSize.textContent = '—';
   image.hidden = true;
   unavailable.hidden = false;
 });

@@ -212,7 +212,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; padding: .1rem .3
   border-top: 1px solid var(--line); padding-block: 1rem; display: grid; align-items: center;
   grid-template-columns: 1fr auto; gap: .6rem;
 }
-#readings img { width: 100%; max-width: 320px; border-radius: 5px; grid-column: 1/-1; }
+.reading-photo { grid-column: 1/-1; max-width: 320px; min-width: 0; font-size: .85rem; }
+.reading-photo img { display: block; width: 100%; border-radius: 5px; margin-bottom: .4rem; }
 .timestamp { grid-area: 1 / 2; background: #eef3ff; color: var(--accent); padding: .3rem .6rem; font-size: .86rem; }
 .timestamp:hover { background: #e0e9ff; }
 @media (max-width: 780px) {

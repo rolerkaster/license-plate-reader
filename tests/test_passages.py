@@ -64,6 +64,24 @@ class PassageTest(unittest.TestCase):
         self.assertEqual((row.camera_id, row.camera_name, row.plate, row.appeared_at, row.read_at),
                          ("entrance", "Въезд", "А123ВС77", 100.25, 100.625))
 
+    def test_journal_keeps_a_sharp_original_when_confirming_frames_have_close_scores(self):
+        car = (100, 50, 390, 285)
+        box = (145, 190, 345, 230)
+        frame = np.zeros((300, 400, 3), np.uint8)
+        sign = frame[190:230, 145:345]
+        sign[:] = 225
+        cv2.putText(sign, "A123BC77", (5, 33), cv2.FONT_HERSHEY_DUPLEX, 1.2, (12, 12, 12), 2)
+        blurred = cv2.GaussianBlur(frame, (19, 3), 5)
+        reader = self.readers["entrance"]
+        for ts, photo, score in [(1, blurred, .96), (1.25, frame, .95)]:
+            self.scene.detections = {car: PlateReading("А123ВС77", box, score)}
+            reader.process(photo, ts, ts, lambda t=ts: t, self.observations.append)
+        row, = self.observations
+        self.assertEqual(row.read_at, 1.25)
+        snapshot = cv2.imdecode(np.frombuffer(row.snapshot, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(snapshot.shape, sign.shape)
+        self.assertLess(float(cv2.absdiff(snapshot, sign).mean()), 2.0)
+
     def test_stationary_plate_reconfirmed_in_place_after_a_stream_stall_is_not_duplicated(self):
         self.process(0, {CAR: CAR_PLATE})
         self.process(0.25, {CAR: CAR_PLATE})

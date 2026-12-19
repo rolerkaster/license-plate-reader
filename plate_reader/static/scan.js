@@ -51,10 +51,21 @@ function addReading(result) {
   const label = document.createElement('strong');
   label.className = 'plate';
   label.textContent = result.plate;
+  const link = document.createElement('a');
+  link.className = 'reading-photo';
+  link.target = '_blank';
+  link.rel = 'noopener';
+  link.href = jpegURL(result.jpeg);
+  const size = document.createElement('span');
+  size.textContent = 'Открыть снимок';
   const crop = document.createElement('img');
-  crop.src = jpegURL(result.jpeg);
+  crop.onload = () => {
+    size.textContent = crop.naturalWidth + ' × ' + crop.naturalHeight + ' · Открыть снимок';
+  };
+  crop.src = link.href;
   crop.alt = 'Снимок ' + result.plate;
-  row.append(label, crop);
+  link.append(crop, size);
+  row.append(label, link);
   if (result.seconds !== null) {
     const time = document.createElement('button');
     time.className = 'timestamp';

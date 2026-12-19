@@ -39,8 +39,29 @@ class Candidate:
     text: str
     count: int
     last_seen: float
-    score: float
+    snapshot_rank: float
     snapshot: bytes
+
+
+def snapshot_rank(crop: np.ndarray, confidence: float) -> float:
+    """Prefer better resolved strokes for equally credible views of the same text."""
+    # Compare horizontal detail on a common scale. This never contributes
+    # to recognition confidence and can only bridge a gap of up to 0.04.
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    sample = cv2.resize(gray, (160, 36), interpolation=cv2.INTER_AREA)
+    contrast = float(cv2.absdiff(sample[:, 1:], sample[:, :-1]).mean())
+    detail = min(1.0, contrast / 20) * min(1.0, crop.shape[1] / 160)
+    return confidence + .04 * detail
+
+
+def snapshot_jpeg(crop: np.ndarray, *, max_width: int | None = None) -> bytes | None:
+    """Encode the original pixels used for operator review, before OCR processing."""
+    height, width = crop.shape[:2]
+    if max_width and width > max_width:
+        size = (max_width, max(1, round(max_width * height / width)))
+        crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
+    ok, image = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 96])
+    return image.tobytes() if ok else None
 
 
 @dataclass
@@ -255,13 +276,15 @@ class PassageReader:
             candidate = track.candidate
             if candidate and (candidate.text != reading.text or frame_time - candidate.last_seen > 2):
                 candidate = None
-            if candidate is None or reading.score > candidate.score:
-                x1, y1, x2, y2 = reading.box
-                ok, image = cv2.imencode(".jpg", frame[y1:y2, x1:x2], [cv2.IMWRITE_JPEG_QUALITY, 90])
-                if not ok:
+            x1, y1, x2, y2 = reading.box
+            crop = frame[y1:y2, x1:x2]
+            rank = snapshot_rank(crop, reading.score)
+            if candidate is None or rank > candidate.snapshot_rank:
+                snapshot = snapshot_jpeg(crop)
+                if snapshot is None:
                     continue
                 candidate = Candidate(reading.text, candidate.count if candidate else 0,
-                                      frame_time, reading.score, image.tobytes())
+                                      frame_time, rank, snapshot)
                 track.candidate = candidate
             candidate.count += 1
             candidate.last_seen = frame_time

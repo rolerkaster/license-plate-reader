@@ -130,6 +130,17 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done["frames"], 1)
         self.assertIn("Записей пока нет.", (await self.client.get("/entries")).text)
 
+    async def test_large_photo_preserves_detail_for_manual_review(self):
+        image = np.full((300, 1120, 3), 225, np.uint8)
+        cv2.putText(image, "A123BC77", (72, 220), cv2.FONT_HERSHEY_DUPLEX, 6, (5, 5, 5), 10)
+        self.models.readings = lambda frame, box: [PlateReading("А123ВС77", (60, 40, 1060, 260), .97)]
+        photo = cv2.imencode(".png", image)[1]
+        result = await self.client.post("/recognize", headers=self.headers, content=photo.tobytes())
+        data = np.frombuffer(base64.b64decode(events(result)[0]["jpeg"]), np.uint8)
+        crop = cv2.imdecode(data, cv2.IMREAD_COLOR)
+        self.assertEqual(crop.shape, (220, 1000, 3))
+        self.assertLess(float(cv2.absdiff(crop, image[40:260, 60:1060]).mean()), 1)
+
     async def test_video_returns_media_time_and_one_result_per_number(self):
         path = self.folder / "тест.avi"
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"MJPG"), 6, (240, 160))

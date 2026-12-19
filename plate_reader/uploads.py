@@ -14,10 +14,11 @@ from .plates import PLATE, display_plate
 from .preview import Preview
 from .proposals import sign_windows
 from .reading import Box, PlateReading
-from .tracking import RecognitionBackend, overlap, plate_center_in_box
+from .tracking import RecognitionBackend, overlap, plate_center_in_box, snapshot_jpeg
 from .video import video_frames
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_CROP_WIDTH = 1280
 SAME_PLATE_OVERLAP = 0.4
 
 
@@ -108,10 +109,9 @@ def scan(path: Path, kind: str, models: RecognitionBackend, settings: Settings) 
                         candidates[text] = VideoCandidate(seconds, count, reading.box)
                         continue
                 x, y, right, bottom = reading.box
-                crop = image[y:bottom, x:right]
-                if crop.shape[1] > 640:
-                    crop = cv2.resize(crop, (640, max(1, round(640 * crop.shape[0] / crop.shape[1]))))
-                jpeg = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 90])[1]
+                jpeg = snapshot_jpeg(image[y:bottom, x:right], max_width=MAX_CROP_WIDTH)
+                if jpeg is None:
+                    continue
                 scene = None
                 if seconds is not None:
                     preview = Preview(image, ((reading.box, text),))
