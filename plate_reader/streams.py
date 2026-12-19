@@ -27,6 +27,8 @@ JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
 MAX_JPEG_BYTES = 16 * 1024 * 1024
 STALE_AFTER = 6
+VPN_CONNECT_TIMEOUT = 4
+VPN_RETRY_LIMIT = 4
 MAX_OVERLAY_AGE = 0.4
 MAX_STATIONARY_AGE = 1.5
 
@@ -97,13 +99,14 @@ def http_frames(camera: Camera, settings: Settings, *, fps: int | None = None) -
     if settings.stream_url is None:
         raise ValueError("Не настроен URL потока ZoneMinder")
     # ZoneMinder is reached via VPN. Keep SSL_CERT_FILE usable without proxy settings.
-    with httpx.Client(timeout=httpx.Timeout(settings.stream_timeout_seconds, connect=8), follow_redirects=False,
+    connect_timeout = 8 if settings.use_proxy else VPN_CONNECT_TIMEOUT
+    with httpx.Client(timeout=httpx.Timeout(settings.stream_timeout_seconds, connect=connect_timeout),
+                      follow_redirects=False,
                       trust_env=settings.use_proxy, verify=ssl.create_default_context()) as client:
         params = {"mode": "jpeg", "monitor": str(camera.monitor),
                   "maxfps": str(fps or request_limit(settings)), "buffer": "0"}
         params.update(zoneminder_auth(client, settings.login_url))
-        url = httpx.URL(settings.stream_url)
-        url = url.copy_with(params=[*url.params.multi_items(), *params.items()])
+        url = httpx.URL(settings.stream_url).copy_merge_params(params)
         with client.stream("GET", url) as response:
             response.raise_for_status()
             if response.status_code != 200:
@@ -231,6 +234,7 @@ class CameraWorker:
             next_preview = 0.0
             interval = 1 / self.settings.preview_fps
             problem = "Поток прерван."
+            unreachable = False
             frames = (rtsp_frames(environ[self.camera.rtsp_env], self.settings.stream_timeout_seconds)
                       if self.camera.rtsp_env
                       else http_frames(self.camera, self.settings, fps=self.requested_fps))
@@ -260,6 +264,8 @@ class CameraWorker:
                         backoff = 1
             except (OSError, TypeError, ValueError, httpx.HTTPError, cv2.error) as error:
                 problem = stream_error(error)
+                unreachable = (not self.settings.use_proxy
+                               and isinstance(error, (httpx.ConnectTimeout, httpx.ConnectError)))
             finally:
                 frames.close()
                 with self.changed_frame:
@@ -278,9 +284,12 @@ class CameraWorker:
                     self.changed_frame.notify_all()
             if self.stop_event.is_set():
                 break
+            # A missing VPN route warrants a prompt retry. HTTP errors, auth
+            # failures and broken streams still get the full server backoff.
+            delay = min(backoff, VPN_RETRY_LIMIT) if unreachable else backoff
             log.warning("%s · %s Повтор через %d с · сбоев %d",
-                        self.camera.name, problem, backoff, self.reconnects)
-            self.stop_event.wait(backoff)
+                        self.camera.name, problem, delay, self.reconnects)
+            self.stop_event.wait(delay)
             if self.requested_fps and stable_since is not None and not self.stop_event.is_set():
                 # Only change the rate when reconnecting. A failed login or
                 # unavailable VPN tells us nothing about bandwidth.

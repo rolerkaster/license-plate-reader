@@ -1,10 +1,11 @@
 import asyncio
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
@@ -79,6 +80,60 @@ class StreamTest(unittest.TestCase):
 
 
 class LiveTest(unittest.IsolatedAsyncioTestCase):
+    def test_direct_vpn_connection_is_retried_promptly_after_a_long_outage(self):
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url="http://example.test/stream?maxfps=25&mode=single&key=kept",
+                            max_fps=2)
+        worker = CameraWorker(camera, settings, Car(), Mock())
+        attempts, pauses, rates, modes = [], [], [], []
+        clock = 0
+
+        def disconnected(request):
+            nonlocal clock
+            attempts.append(clock)
+            rates.append(request.url.params.get_list("maxfps"))
+            modes.append(request.url.params.get_list("mode"))
+            self.assertEqual(request.url.params["key"], "kept")
+            if clock >= 78:
+                worker.stop()
+                return httpx.Response(200, content=b"")
+            clock += request.extensions["timeout"]["connect"]
+            raise httpx.ConnectTimeout("unavailable")
+
+        def wait(seconds):
+            nonlocal clock
+            pauses.append(seconds)
+            clock += seconds
+
+        with (
+            patch("httpx.HTTPTransport.handle_request", side_effect=disconnected),
+            patch.object(worker.stop_event, "wait", side_effect=wait),
+        ):
+            worker.capture()
+        self.assertLessEqual(max(b - a for a, b in pairwise(attempts)), 8)
+        self.assertEqual(pauses[:3], [1, 2, 4])
+        self.assertTrue(all(p == 4 for p in pauses[3:]))
+        self.assertEqual(rates, [["2"]] * len(attempts))
+        self.assertEqual(modes, [["jpeg"]] * len(attempts))
+
+    def test_http_errors_still_back_off_even_when_the_vpn_is_reachable(self):
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url="http://example.test/stream")
+        worker = CameraWorker(camera, settings, Car(), Mock())
+        pauses = []
+
+        def wait(seconds):
+            pauses.append(seconds)
+            if len(pauses) == 6:
+                worker.stop()
+
+        with (
+            patch("httpx.HTTPTransport.handle_request", side_effect=lambda req: httpx.Response(503)),
+            patch.object(worker.stop_event, "wait", side_effect=wait),
+        ):
+            worker.capture()
+        self.assertEqual(pauses, [1, 2, 4, 8, 15, 15])
+
     def test_reconnect_confirms_again_before_reusing_a_stationary_passage(self):
         camera = Camera("a", "Въезд", 1)
         settings = Settings((camera,))
