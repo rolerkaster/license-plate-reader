@@ -7,14 +7,12 @@ if (( $# > 2 )); then
     echo 'Укажите один или два видеофайла. Для тестовых роликов запустите bash demo.sh без аргументов.' >&2
     exit 2
 fi
-if [[ ! -x "$root/.venv/bin/python" ]]; then
-    echo 'Создайте окружение .venv по инструкции в README.md.' >&2
-    exit 1
-fi
+source "$root/scripts/runtime.sh"
+python=$(plate_reader_python "$root")
 
 start_file_check() {
     cd -- "$root"
-    exec .venv/bin/python -m plate_reader demo --ocr "${PLATE_OCR:-hybrid}" --rectify
+    exec "$python" -m plate_reader demo --device "${PLATE_DEVICE:-auto}" --ocr "${PLATE_OCR:-hybrid}" --rectify
 }
 
 if [[ ${1:-} == --files && $# == 1 ]]; then
@@ -41,8 +39,8 @@ if (( $# == 0 )); then
             echo 'Демонстрационные видео не найдены. Загрузите фото или видео в браузере.'
             start_file_check
         fi
-        .venv/bin/python scripts/make_demo_videos.py
+        "$python" scripts/make_demo_videos.py
     fi
     echo 'Демонстрационные ролики созданы из размеченных фотографий.'
 fi
-exec .venv/bin/python -m plate_reader demo --video "${videos[@]}" --ocr "${PLATE_OCR:-lddl-ru}" --rectify
+exec "$python" -m plate_reader demo --device "${PLATE_DEVICE:-auto}" --video "${videos[@]}" --ocr "${PLATE_OCR:-lddl-ru}" --rectify

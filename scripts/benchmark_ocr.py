@@ -1,4 +1,4 @@
-"""Reproducible CPU smoke test for the plate detector and OCR on drawn signs."""
+"""Reproducible smoke test for the plate detector and OCR on drawn signs."""
 
 import argparse
 import json
@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from plate_reader.config import Settings
-from plate_reader.models import OCR_MODELS, RecognitionModels
+from plate_reader.models import DEVICES, OCR_MODELS, RecognitionModels
 from plate_reader.plates import LATIN, normalize
 from plate_reader.tracking import RecognitionBackend
 from plate_reader.uploads import frame_readings
@@ -77,6 +77,7 @@ def benchmark(models: RecognitionBackend, seed: int, count: int, *, wide: bool =
 def main() -> None:
     parser = argparse.ArgumentParser(description="Сравнить OCR на синтетических табличках без доступа к камерам.")
     parser.add_argument("--ocr", choices=OCR_MODELS, default="global")
+    parser.add_argument("--device", choices=DEVICES, default="auto")
     parser.add_argument("--rectify", action="store_true")
     parser.add_argument("--wide", action="store_true", help="Проверить поиск на широких снимках 2688 × 1520")
     parser.add_argument("--seed", type=int, default=2026)
@@ -86,10 +87,14 @@ def main() -> None:
     if args.count < 1:
         parser.error("--count должен быть положительным")
     settings = Settings(cameras=())
-    models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
+    try:
+        models = RecognitionModels.ready(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify,
+                                         device=args.device)
+    except ValueError as error:
+        parser.error(str(error))
     report = benchmark(models, args.seed, args.count, wide=args.wide)
     report.update(ocr=args.ocr, rectify=args.rectify, confidence=models.min_confidence,
-                  inference_threads=settings.inference_threads, opencv=cv2.__version__)
+                  device=models.device, inference_threads=settings.inference_threads, opencv=cv2.__version__)
     print(json.dumps(report, indent=2))
 
 

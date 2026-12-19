@@ -42,7 +42,7 @@ def photo_status(photos: Path, settings: Settings, models: RecognitionBackend, j
                    if path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"})
     if not paths:
         raise ValueError("В каталоге нет файлов JPEG, PNG или BMP.")
-    print(f"Обработка фотографий на CPU · {len(paths)}")
+    print(f"Обработка фотографий · {len(paths)}")
     processed, found = process_photos(paths, settings, models, journal)
     if not processed:
         raise ValueError("Не удалось прочитать ни одну фотографию.")

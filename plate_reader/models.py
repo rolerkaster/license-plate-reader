@@ -1,3 +1,6 @@
+import logging
+import sys
+from contextlib import redirect_stdout
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -13,12 +16,30 @@ from .config import Settings
 from .reading import HYBRID_CONFIDENCE, Box, PlateReading, confident_reading, read_plate
 from .russian_ocr import MODEL_SHA256, MODEL_URL, RussianOCR
 
-__all__ = ["OCR_MODELS", "Box", "PlateReading", "RecognitionModels", "confident_reading", "download_model", "read_plate"]
+__all__ = ["DEVICES", "OCR_MODELS", "Box", "PlateReading", "RecognitionModels", "confident_reading",
+           "download_model", "read_plate"]
 
 YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
 VEHICLE_CLASSES = [2, 5, 7]  # COCO car, bus, truck
 OCR_MODELS = ("global", "lddl-ru", "hybrid")
 GLOBAL_OCR = "cct-xs-v2-global-model"
+DEVICES = ("auto", "cpu", "cuda")
+CPU = "CPUExecutionProvider"
+CUDA = "CUDAExecutionProvider"
+log = logging.getLogger(__name__)
+
+
+def inference_providers(device: str) -> list[str | tuple[str, dict[str, str]]]:
+    if device not in DEVICES:
+        raise ValueError(f"Неизвестное устройство распознавания {device}.")
+    if device != "cpu" and CUDA in ort.get_available_providers():
+        if hasattr(ort, "preload_dlls"):
+            ort.preload_dlls()
+        # Keep full float precision and avoid an exhaustive cuDNN search at startup.
+        return [(CUDA, {"use_tf32": "0", "cudnn_conv_algo_search": "HEURISTIC"}), CPU]
+    if device == "cuda":
+        raise ValueError("CUDA недоступна. Проверьте установку onnxruntime-gpu или выберите --device cpu.")
+    return [CPU]
 
 
 def download_model(path: Path, url: str, sha256: str | None = None) -> None:
@@ -52,23 +73,47 @@ def download_model(path: Path, url: str, sha256: str | None = None) -> None:
 
 
 class RecognitionModels:
+    @classmethod
+    def ready(cls, model_dir: Path, settings: Settings, *, ocr_model: str, rectify: bool,
+              device: str) -> "RecognitionModels":
+        """Initialize GPU kernels before the first vehicle reaches the camera."""
+        # Native fallback diagnostics sometimes go to stdout. Keep JSON reports parseable.
+        with redirect_stdout(sys.stderr):
+            models = cls(model_dir, settings, ocr_model=ocr_model, rectify=rectify, device=device)
+            if models.device == "cuda":
+                try:
+                    models.warm_up()
+                except Exception as error:
+                    if device == "cuda":
+                        raise ValueError("Не удалось выполнить проверку моделей на CUDA.") from error
+                    log.warning("Проверка CUDA завершилась ошибкой (%s). Переключение на CPU.",
+                                type(error).__name__)
+                    models = cls(model_dir, settings, ocr_model=ocr_model, rectify=rectify, device="cpu")
+            return models
+
     def __init__(self, model_dir: Path, settings: Settings, *,
-                 ocr_model: str = "global", rectify: bool = False):
+                 ocr_model: str = "global", rectify: bool = False, device: str = "auto"):
+        providers = inference_providers(device)
         cv2.setNumThreads(1)
         options = ort.SessionOptions()
         options.intra_op_num_threads = settings.inference_threads
         options.inter_op_num_threads = 1
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        providers = ["CPUExecutionProvider"]
         model_path = model_dir / "yolox_nano.onnx"
         download_model(model_path, YOLOX_URL)
         self.vehicle_detector = ort.InferenceSession(str(model_path), options, providers=providers)
+        self.device = "cuda" if CUDA in self.vehicle_detector.get_providers() else "cpu"
+        if self.device == "cpu" and providers != [CPU]:
+            if device == "cuda":
+                raise ValueError("Не удалось запустить CUDA. Проверьте драйвер NVIDIA и библиотеки CUDA и cuDNN.")
+            log.warning("Не удалось запустить CUDA, распознавание продолжится на CPU")
+            providers = [CPU]
         self.vehicle_input = self.vehicle_detector.get_inputs()[0].name
         ocr = None
         if ocr_model in ("lddl-ru", "hybrid"):
             path = model_dir / "ocr_plates.onnx"
             download_model(path, MODEL_URL, MODEL_SHA256)
-            ocr = RussianOCR(path, options)
+            ocr = RussianOCR(path, options, providers)
         elif ocr_model != "global":
             raise ValueError(f"Неизвестная модель OCR {ocr_model}.")
         self.fast_ocr = (DefaultOCR(hub_ocr_model=GLOBAL_OCR, providers=providers, sess_options=options)
@@ -89,6 +134,16 @@ class RecognitionModels:
             .reshape(-1, 2) for stride in (8, 16, 32)
         ])
         self.strides = np.repeat((8, 16, 32), [(416 // s) ** 2 for s in (8, 16, 32)])[:, None]
+
+    def warm_up(self) -> None:
+        # No camera input, passage tracking or persistence during this check.
+        frame = np.zeros((234, 416, 3), dtype=np.uint8)
+        self.vehicles(frame)
+        self.plate_model.detector.predict(frame)
+        crop = frame[:48, :200]
+        self.plate_model.ocr.predict(crop)
+        if self.fast_ocr:
+            self.fast_ocr.predict(crop)
 
     def vehicles(self, frame: np.ndarray) -> list[Box]:
         height, width = frame.shape[:2]

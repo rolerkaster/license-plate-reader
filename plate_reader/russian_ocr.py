@@ -32,8 +32,9 @@ def decode_characters(output: np.ndarray) -> OcrResult | None:
 
 
 class RussianOCR(BaseOCR):
-    def __init__(self, path: Path, options: ort.SessionOptions):
-        self.session = ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"])
+    def __init__(self, path: Path, options: ort.SessionOptions,
+                 providers: list[str | tuple[str, dict[str, str]]]):
+        self.session = ort.InferenceSession(str(path), options, providers=providers)
 
     def predict(self, cropped_plate: np.ndarray) -> OcrResult | None:
         # This Darknet model expects the plate stretched to the full input.

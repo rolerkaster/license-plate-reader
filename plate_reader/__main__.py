@@ -16,11 +16,18 @@ from .config import Camera, Settings, load_settings
 from .demo import demo
 from .focus import CameraFocus
 from .journal import Journal
-from .models import OCR_MODELS, RecognitionModels
+from .models import DEVICES, OCR_MODELS, RecognitionModels
 from .streams import CameraWorker, validate_stream_credentials
 from .web import Operator, create_app
 
 log = logging.getLogger("plate_reader")
+
+
+def load_models(args: argparse.Namespace, settings: Settings) -> RecognitionModels:
+    models = RecognitionModels.ready(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify,
+                                     device=args.device)
+    log.info("Распознавание · %s · %s", models.device.upper(), args.ocr)
+    return models
 
 
 def maintenance(journal: Journal, workers: list[CameraWorker], stop: Event) -> None:
@@ -49,8 +56,7 @@ def serve(args: argparse.Namespace) -> None:
         print(f"Временный вход на этот запуск · operator  {password}", flush=True)
         print("Для постоянного пароля используйте init-operator. Журнал сохраняется на диске.", flush=True)
     journal = Journal(args.data_dir / "journal.sqlite3")
-    log.info("Загрузка моделей распознавания на CPU")
-    models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
+    models = load_models(args, settings)
     focus = CameraFocus(args.data_dir / "camera-focus.json")
     workers = [CameraWorker(camera, settings, models, journal, focus=focus) for camera in settings.cameras]
     app = create_app(journal, operator, lambda: [worker.status() for worker in workers],
@@ -91,12 +97,12 @@ def assess_file(args: argparse.Namespace) -> None:
     defaults = Settings(cameras=())
     settings = load_settings(args.config) if args.config.is_file() else defaults
     expected = load_labels(args.labels)
-    models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
+    models = load_models(args, settings)
     focus = CameraFocus(args.data_dir / "camera-focus.json")
     report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings,
                     focus=focus)
     report["recognition_settings"].update(ocr_model=args.ocr, rectify=args.rectify,
-                                          effective_confidence=models.min_confidence)
+                                          effective_confidence=models.min_confidence, device=models.device)
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         with args.output.open("x", encoding="utf-8") as file:
@@ -125,6 +131,7 @@ def main() -> None:
     evaluation.add_argument("--camera", required=True)
     evaluation.add_argument("--lighting", choices=("day", "night"), required=True)
     for command in (live, preview, evaluation):
+        command.add_argument("--device", choices=DEVICES, default="auto", help="Устройство распознавания")
         command.add_argument("--ocr", choices=OCR_MODELS, default="global",
                              help="Модель распознавания символов")
         command.add_argument("--rectify", action="store_true",
@@ -146,7 +153,7 @@ def main() -> None:
                 if not path.is_file():
                     raise ValueError(f"Видеофайл не найден — {path}")
             settings = load_settings(args.config) if args.config.is_file() else Settings(cameras=())
-            models = RecognitionModels(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify)
+            models = load_models(args, settings)
             demo(args.photos, args.video, args.port, settings, models)
         else:
             assess_file(args)

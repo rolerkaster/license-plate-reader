@@ -255,6 +255,7 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
              "has_focus": focus is not None and bool(previews),
              "has_previews": bool(previews), "video": playing is not None,
              "max_upload_bytes": MAX_UPLOAD_BYTES,
+             "inference_device": getattr(models, "device", None),
              "can_upload": models is not None and settings is not None,
              "playing": playing is not None and playing.is_set()},
         )

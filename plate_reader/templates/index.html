@@ -71,6 +71,9 @@
               <dt>Трафик MJPEG</dt><dd>{{ camera.input_mbps }} Мбит/с</dd>
             </div>
             <div><dt>Обновление в браузере</dt><dd class="browser-rate">—</dd></div>
+            {% if inference_device %}
+            <div><dt>Распознавание</dt><dd>{{ inference_device|upper }}</dd></div>
+            {% endif %}
             <div><dt>Анализ кадра</dt><dd class="analysis-delay">—</dd></div>
             <div><dt>Последний сбой связи</dt><dd class="last-failure">{{ camera.last_failure or 'Сбоев не было' }}</dd></div>
             <div class="analysis-errors" {% if not camera.analysis_errors %}hidden{% endif %}>

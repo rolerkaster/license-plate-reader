@@ -1,10 +1,23 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 from fast_alpr import BaseOCR, OcrResult
 
-from plate_reader.models import PlateReading, read_plate
+from plate_reader.config import Settings
+from plate_reader.models import PlateReading, RecognitionModels, read_plate
+
+
+class DeviceTest(unittest.TestCase):
+    def test_explicit_cuda_cannot_silently_run_on_cpu_or_download_models(self):
+        with TemporaryDirectory() as folder, patch("onnxruntime.get_available_providers",
+                                                   return_value=["CPUExecutionProvider"]):
+            with self.assertRaisesRegex(ValueError, "CUDA"):
+                RecognitionModels(Path(folder), Settings(()), device="cuda")
+            self.assertEqual(list(Path(folder).iterdir()), [])
 
 
 class CropOCR(BaseOCR):
