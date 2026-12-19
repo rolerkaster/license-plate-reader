@@ -20,7 +20,7 @@ from .focus import CameraFocus
 from .journal import Journal
 from .models import RecognitionModels
 from .preview import Annotations, Preview
-from .tracking import PassageReader
+from .tracking import PassageReader, PlatePatch
 
 log = logging.getLogger(__name__)
 JPEG_START = b"\xff\xd8"
@@ -28,6 +28,7 @@ JPEG_END = b"\xff\xd9"
 MAX_JPEG_BYTES = 16 * 1024 * 1024
 STALE_AFTER = 6
 MAX_OVERLAY_AGE = 0.4
+MAX_STATIONARY_AGE = 1.5
 
 
 @dataclass(frozen=True)
@@ -149,11 +150,21 @@ class Overlay:
     tick: float
     shape: tuple[int, ...]
     vehicles: Annotations
+    patches: tuple[PlatePatch | None, ...]
+
+    @classmethod
+    def capture(cls, tick: float, image: np.ndarray, reader: PassageReader) -> "Overlay":
+        return cls(tick, image.shape, Preview.annotations(reader),
+                   tuple(track.confirmed_patch for track in reader.visible))
 
     def for_frame(self, tick: float, image: np.ndarray) -> Annotations:
-        if self.shape == image.shape and 0 <= tick - self.tick <= MAX_OVERLAY_AGE:
+        age = tick - self.tick
+        if self.shape != image.shape or not 0 <= age <= MAX_STATIONARY_AGE:
+            return ()
+        if age <= MAX_OVERLAY_AGE:
             return self.vehicles
-        return ()
+        return tuple(item for item, patch in zip(self.vehicles, self.patches, strict=True)
+                     if item[1] and patch and patch.matches(image))
 
 
 def stream_error(error: Exception) -> str:
@@ -321,7 +332,7 @@ class CameraWorker:
             processed = monotonic()
             with self.changed_frame:
                 if self.latest and self.latest.connection == frame.connection:
-                    self.overlay = Overlay(last_tick, frame.image.shape, Preview.annotations(self.reader))
+                    self.overlay = Overlay.capture(last_tick, frame.image, self.reader)
                     preview = self._preview
                     if preview is not None and self.preview_at[-1] >= last_tick:
                         labels = self.overlay.for_frame(self.preview_at[-1], preview.frame)

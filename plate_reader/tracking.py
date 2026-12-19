@@ -73,6 +73,34 @@ class ConfirmedPosition:
     seen_at: float
 
 
+@dataclass(frozen=True, eq=False)
+class PlatePatch:
+    """A small in-memory reference for checking a stationary sign between analyses."""
+
+    box: Box
+    gray: np.ndarray
+
+    @staticmethod
+    def sample(frame: np.ndarray, box: Box) -> np.ndarray:
+        x, y, right, bottom = box
+        crop = frame[y:bottom, x:right]
+        if crop.shape[1] > 120:
+            crop = cv2.resize(crop, (120, 32), interpolation=cv2.INTER_AREA)
+        return cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+
+    def matches(self, frame: np.ndarray) -> bool:
+        current = self.sample(frame, self.box)
+        # Compare the region separately so a similar body cannot mask its change.
+        split = round(.7 * self.gray.shape[1])
+        for part in (slice(None, split), slice(split, None)):
+            ref = self.gray[:, part]
+            if not ref.size or cv2.meanStdDev(ref)[1][0, 0] < 12:
+                return False
+            if cv2.matchTemplate(current[:, part], ref, cv2.TM_CCOEFF_NORMED)[0, 0] < .97:
+                return False
+        return True
+
+
 @dataclass
 class Track:
     box: Box
@@ -83,6 +111,7 @@ class Track:
     recorded: bool = False
     before_gap: ConfirmedPosition | None = None
     plate_only: bool = False
+    confirmed_patch: PlatePatch | None = None
 
     def update(self, box: Box, frame_time: float) -> None:
         delta = max(0.001, frame_time - self.last_seen)
@@ -345,6 +374,7 @@ class PassageReader:
             candidate.count += 1
             candidate.last_seen = frame_time
             if candidate.count >= self.settings.confirmation_frames:
+                track.confirmed_patch = PlatePatch(reading.box, PlatePatch.sample(frame, reading.box))
                 if track.before_gap and candidate.text == track.before_gap.text:
                     track.recorded = True
                     continue

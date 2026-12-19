@@ -14,7 +14,8 @@ import numpy as np
 from plate_reader.config import Camera, Settings
 from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
-from plate_reader.streams import CameraWorker, Frame, mjpeg_frames
+from plate_reader.streams import CameraWorker, Frame, Overlay, mjpeg_frames
+from plate_reader.tracking import PassageReader
 from plate_reader.web import Operator, create_app
 
 
@@ -28,6 +29,34 @@ class Car:
 
 
 class StreamTest(unittest.TestCase):
+    def test_stationary_number_remains_visible_at_vpn_rates_only_while_its_pixels_match(self):
+        camera = Camera("a", "Въезд", 1)
+        reader = PassageReader(camera, Car(), Settings((camera,), max_fps=2))
+        frame = np.full((160, 240, 3), 50, np.uint8)
+        sign = frame[100:140, 30:210]
+        sign[:] = 200
+        cv2.putText(sign, "A123BC77", (5, 28), cv2.FONT_HERSHEY_DUPLEX, 1, (20,) * 3, 2)
+        entries = []
+        reader.process(frame, 0, 0, lambda: 0, entries.append)
+        pending = Overlay.capture(0, frame, reader)
+        self.assertEqual(pending.for_frame(.5, frame), ())
+        reader.process(frame, .5, .5, lambda: .5, entries.append)
+        confirmed = Overlay.capture(.5, frame, reader)
+        annotation = (((10, 30, 230, 150), "А123ВС77"),)
+        for delay in (.5, 1, 1.4):
+            # Snow, lighting and the camera clock can change outside the sign.
+            fresh = cv2.add(frame, (5, 5, 5, 0))
+            fresh[:75] = 220
+            self.assertEqual(confirmed.for_frame(.5 + delay, fresh), annotation)
+        self.assertEqual(confirmed.for_frame(.4, frame), ())
+        self.assertEqual(confirmed.for_frame(2.6, frame), ())
+        self.assertEqual(confirmed.for_frame(1, frame[:150]), ())
+        self.assertEqual(confirmed.for_frame(1, np.roll(frame, 12, axis=1)), ())
+        different = frame.copy()
+        different[100:140, 158:210] = 200
+        self.assertEqual(confirmed.for_frame(1, different), ())
+        self.assertEqual(len(entries), 1)
+
     def test_fragmented_jpeg_markers_and_coalesced_frames_preserve_the_originals(self):
         first, second = [cv2.imencode(".jpg", np.full((150, 300, 3), c, np.uint8))[1].tobytes()
                          for c in (20, 200)]
