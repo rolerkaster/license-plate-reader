@@ -1,18 +1,19 @@
 """Confidence checks and image preprocessing for a detected Russian plate."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 from fast_alpr import BaseOCR, OcrResult
 
 from .perspective import has_three_region_digits, rectify_plate
-from .plates import supported_plate
+from .plates import normalize, supported_plate
 
 Box = tuple[int, int, int, int]
 HYBRID_CONFIDENCE = 0.90
 REGION_WARNING_CONFIDENCE = 0.80
+SMALL_PLATE_WIDTH = 120
 
 
 @dataclass(frozen=True)
@@ -43,14 +44,17 @@ def tilted_single_line(image: np.ndarray) -> bool:
     return 0.12 * width <= corrected_height <= width / 2.1
 
 
+def confidence(result: OcrResult, length: int) -> float:
+    score = result.confidence
+    if isinstance(score, list):
+        return min(score[:length]) if len(score) >= length else 0
+    return score
+
+
 def confident_reading(result: OcrResult | None, box: Box, threshold: float) -> PlateReading | None:
     if result is None or not (plate := supported_plate(result.text)):
         return None
-    score = result.confidence
-    if isinstance(score, list):
-        if len(score) < len(plate):
-            return None
-        score = min(score[:len(plate)])
+    score = confidence(result, len(plate))
     return PlateReading(plate, box, score) if score >= threshold else None
 
 
@@ -78,29 +82,73 @@ def plate_crops(frame: np.ndarray, box: Box) -> tuple[np.ndarray, np.ndarray, np
             frame[max(0, y - dy):bottom + dy, max(0, x - dx):right + dx])
 
 
-def consensus(crops: tuple[np.ndarray, ...], box: Box, ocr: BaseOCR,
-              threshold: float, alternatives: Counter[str], *, enhance: bool) -> PlateReading | None:
+@dataclass
+class FastEvidence:
+    """Keep conflicting OCR evidence across original and straightened views."""
+
+    box: Box
+    threshold: float
+    strong: set[str] = field(default_factory=set)
+    alternatives: Counter[str] = field(default_factory=Counter)
+    partial: set[str] = field(default_factory=set)
+
+    def observe(self, raw: OcrResult | None) -> PlateReading | None:
+        if not raw:
+            return None
+        text = normalize(raw.text)
+        if len(text) not in (8, 9):
+            return None
+        score = confidence(raw, len(text))
+        if score < REGION_WARNING_CONFIDENCE:
+            return None
+        if not supported_plate(text):
+            # Never repair or vote for malformed text. A legible region can
+            # still warn against a different one if only one other glyph differs.
+            if text[6:].isascii() and text[6:].isdigit():
+                self.partial.add(text)
+            return None
+        self.alternatives[text] += 1
+        if score < self.threshold:
+            return None
+        self.strong.add(text)
+        return PlateReading(text, self.box, score)
+
+    def disputes(self, reading: PlateReading) -> bool:
+        text = reading.text
+        # A truncated answer cannot veto a longer reading.
+        for other, count in self.alternatives.items():
+            if other == text or len(other) < len(text):
+                continue
+            if other in self.strong or (count >= 2 and other[:6] == text[:6]):
+                return True
+        return any(len(other) == len(text) and other[6:] != text[6:]
+                   and sum(a != b for a, b in zip(other[:6], text[:6])) == 1 for other in self.partial)
+
+
+def consensus(crops: tuple[np.ndarray, ...], ocr: BaseOCR, evidence: FastEvidence,
+              *, enhance: bool) -> PlateReading | None:
     """Each distinct crop can give at most one vote, regardless of filtering."""
     distinct = {crop.shape: crop for crop in crops}
     if len(distinct) < 2:
         return None
     votes: dict[tuple[int, ...], PlateReading] = {}
+    batch = getattr(ocr, "predict_many", None)
     for adjust in (False, True):
-        for shape, crop in distinct.items():
-            image = enhance_crop(crop) if adjust else crop
-            if image is None:
-                continue
-            result = confident_reading(ocr.predict(image), box, REGION_WARNING_CONFIDENCE)
+        views = {shape: enhance_crop(crop) if adjust else crop for shape, crop in distinct.items()}
+        available = {shape: image for shape, image in views.items() if image is not None}
+        if not available:
+            break
+        images = list(available.values())
+        results = batch(images) if batch else [ocr.predict(image) for image in images]
+        for shape, raw in zip(available, results, strict=True):
+            result = evidence.observe(raw)
             if result:
-                # Weaker evidence can only flag a conflict on the fallback path.
-                alternatives[result.text] += 1
-                if result.score < threshold:
-                    continue
                 if any(v.text != result.text for v in votes.values()):
                     return None
                 votes[shape] = result
         if len(votes) >= 2:
-            return min(votes.values(), key=lambda reading: reading.score)
+            reading = min(votes.values(), key=lambda reading: reading.score)
+            return None if evidence.disputes(reading) else reading
         if not enhance:
             break
     return None
@@ -114,34 +162,152 @@ def read_aligned(aligned: np.ndarray, box: Box, ocr: BaseOCR, threshold: float) 
     return first if check and first.text == check.text else None
 
 
+def bright_obstruction(image: np.ndarray, position: int) -> slice | None:
+    """Find one narrow light strip cutting through the dark plate rim and a glyph."""
+    height, width = image.shape[:2]
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    _, bright = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    strip = np.flatnonzero(bright[height // 3:].all(axis=0))
+    if not 3 <= len(strip) <= .04 * width or strip[-1] - strip[0] + 1 != len(strip):
+        return None
+    left, right = int(strip[0]), int(strip[-1]) + 1
+    # Six characters occupy roughly 70% of the sign, before the region.
+    pitch = .70 * width / 6
+    if abs((left + right) / 2 - (position + .5) * pitch) > pitch / 2:
+        return None
+    # Allow a slight slant at the top. Require ink on both sides in the
+    # character band, so a break in the rim alone cannot trigger a retry.
+    margin = round(pitch / 3)
+    if left < margin or not bright[:height // 3, left - margin:right + margin].all(axis=0).any():
+        return None
+    band = bright[height // 3:height * 3 // 4]
+    if band[:, left - margin:left].all() or band[:, right:right + margin].all():
+        return None
+    return slice(left, right)
+
+
+def read_obstructed(frame: np.ndarray, raw: OcrResult, specialist: BaseOCR,
+                    evidence: FastEvidence) -> PlateReading | None:
+    text = supported_plate(raw.text)
+    scores = raw.confidence
+    if not text or not isinstance(scores, list) or len(scores) != len(text):
+        return None
+    weak = [i for i, score in enumerate(scores) if score < REGION_WARNING_CONFIDENCE]
+    if len(weak) != 1 or weak[0] >= 6 or min(scores[6:]) < evidence.threshold:
+        return None
+    position = weak[0]
+    x, y, right, bottom = evidence.box
+    strip = bright_obstruction(frame[y:bottom, x:right], position)
+    if strip is None:
+        return None
+    # Close the strip and strengthen broken strokes on OCR copies only.
+    padding = round((bottom - y) * .05)
+    if padding < 1 or y < padding or bottom + padding > len(frame):
+        return None
+    kernel = np.ones((padding, 1), np.uint8)
+    votes = []
+    for margin in (0, padding):
+        crop = frame[y - margin:bottom + margin, x:right]
+        joined = np.delete(crop, strip, axis=1)
+        view = cv2.erode(joined, kernel)
+        match = confident_reading(specialist.predict(view), evidence.box, evidence.threshold)
+        if not match or evidence.disputes(match):
+            return None
+        if match.text[:position] != text[:position] or match.text[position + 1:] != text[position + 1:]:
+            return None
+        votes.append(match)
+    return min(votes, key=lambda vote: vote.score) if votes[0].text == votes[1].text else None
+
+
+def read_sloping(crop: np.ndarray, specialist: BaseOCR, evidence: FastEvidence) -> PlateReading | None:
+    """Use parallel rim edges when the dark sign has no closed four-corner outline."""
+    height, width = crop.shape[:2]
+    lines = cv2.createLineSegmentDetector().detect(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY))[0]
+    if lines is None:
+        return None
+    x1, y1, x2, y2 = lines.reshape(-1, 4).T
+    dx, dy = x2 - x1, y2 - y1
+    use = (abs(dx) > .35 * width) & (abs(dy) < .4 * abs(dx))
+    slopes = dy[use] / dx[use]
+    if len(slopes) < 2:
+        return None
+    slope = np.median(slopes)
+    if abs(slope) < .04 or np.count_nonzero(abs(slopes - slope) < .04) < 2:
+        return None
+    angle = float(np.degrees(np.arctan(slope)))
+    rotation = cv2.getRotationMatrix2D((width / 2, height / 2), angle, 1)
+    straight = cv2.warpAffine(crop, rotation, (width, height), flags=cv2.INTER_CUBIC,
+                              borderMode=cv2.BORDER_REPLICATE)
+    # The sign is about one fifth as tall as it is wide. Keep two different
+    # amounts of surrounding context and require agreement including the region.
+    votes = []
+    for fraction in (.25, .30):
+        margin = round((height - width * fraction) / 2)
+        if margin < 0:
+            return None
+        view = enhance_crop(straight[margin:height - margin])
+        if view is None:
+            return None
+        reading = confident_reading(specialist.predict(view), evidence.box, evidence.threshold)
+        if not reading or evidence.disputes(reading):
+            return None
+        votes.append(reading)
+    return min(votes, key=lambda vote: vote.score) if votes[0].text == votes[1].text else None
+
+
 def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
-                min_confidence: float, aligned: np.ndarray | None) -> PlateReading | None:
-    """Try independent CCT crops first and reserve the large CPU model for harder signs."""
+                min_confidence: float, aligned: np.ndarray | None, *, rectify: bool) -> PlateReading | None:
+    """Try independent CCT crops first and reserve the larger model for harder signs."""
     threshold = max(min_confidence, HYBRID_CONFIDENCE)
-    alternatives: Counter[str] = Counter()
+    evidence = FastEvidence(box, threshold)
     crops = plate_crops(frame, box)
     height, width = crops[0].shape[:2]
     if width >= 2.1 * height:
-        reading = consensus(crops, box, fast, threshold, alternatives, enhance=True)
+        reading = consensus(crops, fast, evidence, enhance=True)
         if reading:
             return reading
+    if rectify and aligned is None and 40 <= width < SMALL_PLATE_WIDTH and 2.1 * height <= width <= 3.4 * height:
+        reading = read_sloping(crops[0], specialist, evidence)
+        if reading:
+            return reading
+    tight = None
     if aligned is not None:
         corrected = (aligned,
                      cv2.copyMakeBorder(aligned, 2, 2, 2, 2, cv2.BORDER_REPLICATE),
                      cv2.copyMakeBorder(aligned, 8, 8, 4, 4, cv2.BORDER_REPLICATE))
-        reading = consensus(corrected, box, fast, threshold, alternatives, enhance=False)
+        reading = consensus(corrected, fast, evidence, enhance=False)
         if reading:
             return reading
+        # The rectifier leaves an 8 px rim. First retain just 1 px, then
+        # verify the whole text with 4 px of surrounding context.
+        tight = confident_reading(specialist.predict(aligned[7:-7, 7:-7]), box, threshold)
+        if tight:
+            if evidence.disputes(tight):
+                return None
+            if tight.text in evidence.strong:
+                return tight
+            check = confident_reading(specialist.predict(aligned[4:-4, 4:-4]), box, threshold)
+            if check:
+                if check.text != tight.text:
+                    return None
+                return min(tight, check, key=lambda match: match.score)
         if width < 2.7 * height:
-            return read_aligned(aligned, box, specialist, threshold)
+            return None
     if width < 2.1 * height:
         return None
-    result = confident_reading(specialist.predict(crops[0]), box, threshold)
-    # Do not let a single reading override repeated evidence for a different
-    # region. A truncated fast reading cannot veto a longer specialist answer.
-    if result and any(count >= 2 and text[:6] == result.text[:6] and text != result.text
-                      and len(text) >= len(result.text) for text, count in alternatives.items()):
+    raw = specialist.predict(crops[0])
+    result = confident_reading(raw, box, threshold)
+    if not result and raw and aligned is not None and not tight and width >= SMALL_PLATE_WIDTH:
+        return read_obstructed(frame, raw, specialist, evidence)
+    if result and evidence.disputes(result):
         return None
+    if result and width < SMALL_PLATE_WIDTH:
+        if crops[0].shape == crops[1].shape:
+            return None
+        retry = confident_reading(specialist.predict(crops[1]), box, threshold)
+        if not retry or retry.text != result.text:
+            return None
+        return min(result, retry, key=lambda match: match.score)
     return result
 
 
@@ -153,7 +319,7 @@ def read_plate(frame: np.ndarray, box: Box, ocr: BaseOCR, min_confidence: float,
         return None
     aligned = rectify_plate(frame[top:bottom, left:right]) if rectify else None
     if fast_ocr is not None:
-        reading = read_hybrid(frame, box, fast_ocr, ocr, min_confidence, aligned)
+        reading = read_hybrid(frame, box, fast_ocr, ocr, min_confidence, aligned, rectify=rectify)
     else:
         reading = read_original(frame, box, ocr, min_confidence)
         if reading is None and aligned is not None:

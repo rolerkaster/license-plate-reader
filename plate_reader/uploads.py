@@ -13,7 +13,7 @@ import numpy as np
 from .config import Settings
 from .plates import PLATE, display_plate
 from .preview import Preview
-from .proposals import sign_windows
+from .proposals import sign_windows, stroke_windows
 from .reading import Box, PlateReading
 from .tracking import RecognitionBackend, overlap, plate_center_in_box, snapshot_jpeg
 from .video import video_frames
@@ -63,7 +63,7 @@ def frame_readings(image: np.ndarray, models: RecognitionBackend, threshold: flo
     for box in boxes:
         search(box)
     if max(width, height) >= 1200:
-        for box in sign_windows(image):
+        for box in [*sign_windows(image), *stroke_windows(image)]:
             if box not in boxes and not any(plate_center_in_box(r, box) for r in readings):
                 search(box)
     best: dict[str, PlateReading] = {}

@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import cv2
 import numpy as np
@@ -18,6 +18,36 @@ class DeviceTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CUDA"):
                 RecognitionModels(Path(folder), Settings(()), device="cuda")
             self.assertEqual(list(Path(folder).iterdir()), [])
+
+
+class VehicleDetectionTest(unittest.TestCase):
+    def test_marginal_closeup_needs_a_matching_strong_detection_in_the_mirror_view(self):
+        frame = np.zeros((300, 416, 3), np.uint8)
+        frame[:, 0] = 255
+        models = RecognitionModels.__new__(RecognitionModels)
+        models.vehicle_input = "input"
+        models.grid = np.zeros((1, 2))
+        models.strides = np.ones((1, 1))
+
+        def detection(x, width, score):
+            row = [x + width / 2, 140, np.log(width), np.log(256), score, 0, 0, 1, 0, 0, 0, 0, 0]
+            return [np.array([[row]])]
+
+        initial = detection(8, 360, .29)
+        for retry in (detection(32, 360, .29), detection(0, 64, .96)):
+            models.vehicle_detector = Mock()
+            models.vehicle_detector.run.side_effect = [initial, retry]
+            self.assertEqual(models.vehicles(frame), [])
+
+        models.vehicle_detector = Mock()
+        models.vehicle_detector.run.side_effect = [initial, detection(32, 360, .55)]
+        (box,) = models.vehicles(frame)
+        np.testing.assert_allclose(box, (8, 12, 384, 268), atol=1)
+        self.assertEqual(models.vehicle_detector.run.call_args.args[1]["input"][0, 0, 0, -1], 255)
+
+        for only in (detection(8, 360, .95), detection(8, 360, .10), detection(8, 64, .29)):
+            models.vehicle_detector.run.side_effect = [only]
+            models.vehicles(frame)  # No extra inference for clear, empty or distant scenes.
 
 
 class CropOCR(BaseOCR):
@@ -48,6 +78,22 @@ class PlateReadingTest(unittest.TestCase):
         invalid = OcrResult("A12OBC196", 0.99)
         ambiguous = CropOCR({(40, 200): invalid, (52, 200): invalid})
         self.assertIsNone(read_plate(self.frame, self.box, CropOCR({}), 0.75, fast_ocr=ambiguous))
+
+    def test_batch_recognizer_reads_distinct_crops_together_and_keeps_each_vote_separate(self):
+        batches = []
+
+        class GroupedOCR(BaseOCR):
+            def predict(self, cropped_plate):
+                raise AssertionError("Ожидалась групповая проверка")
+
+            def predict_many(self, crops):
+                batches.append([crop.shape for crop in crops])
+                return [OcrResult("A123BC196", .96) if crop.shape[1] == 200 else None for crop in crops]
+
+        answer = read_plate(self.frame, self.box, CropOCR({}), .75, fast_ocr=GroupedOCR())
+        self.assertEqual(answer, PlateReading("А123ВС196", self.box, .96))
+        self.assertEqual(len(batches), 1)
+        self.assertGreaterEqual(len(set(batches[0])), 2)
 
     def test_hybrid_tries_contrast_on_dim_crops_but_keeps_the_snapshot_unchanged(self):
         class DimPlateOCR(BaseOCR):
@@ -91,6 +137,99 @@ class PlateReadingTest(unittest.TestCase):
     def test_hybrid_does_not_promote_a_lone_uncertain_specialist_reading(self):
         specialist = CropOCR({(40, 200): OcrResult("A123BC19", 0.82)})
         self.assertIsNone(read_plate(self.frame, self.box, specialist, 0.75, fast_ocr=CropOCR({})))
+
+    def test_small_three_digit_region_needs_another_view_even_at_high_confidence(self):
+        box = (45, 50, 131, 74)
+        first = OcrResult("O569OM374", 0.975)
+        for retry in (None, OcrResult("O569OM374", 0.65), OcrResult("O569OM174", 0.99)):
+            with self.subTest(retry=retry):
+                specialist = CropOCR({(24, 86): first, (32, 86): retry})
+                self.assertIsNone(read_plate(self.frame, box, specialist, 0.75, fast_ocr=CropOCR({})))
+        agreed = CropOCR({(24, 86): self.clear, (32, 86): self.clear})
+        self.assertEqual(read_plate(self.frame, box, agreed, 0.75, fast_ocr=CropOCR({})),
+                         PlateReading("А123ВС196", box, 0.95))
+
+    def test_small_two_digit_region_also_needs_another_view(self):
+        box = (45, 50, 110, 65)
+        first = OcrResult("E992OM66", .96)
+        for retry in (None, OcrResult("E991OM66", .95)):
+            with self.subTest(retry=retry):
+                specialist = CropOCR({(15, 65): first, (19, 65): retry})
+                self.assertIsNone(read_plate(self.frame, box, specialist, .75, fast_ocr=CropOCR({})))
+        agreed = CropOCR({(15, 65): first, (19, 65): first})
+        self.assertEqual(read_plate(self.frame, box, agreed, .75, fast_ocr=CropOCR({})),
+                         PlateReading("Е992ОМ66", box, .96))
+
+    def test_hybrid_recovers_a_sign_from_two_matching_rectified_crops(self):
+        cv2.rectangle(self.frame, (28, 63), (212, 97), (235,) * 3, -1)
+        before = self.frame.copy()
+        specialist = CropOCR({(42, 202): self.clear, (48, 208): self.clear})
+        answer = read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=CropOCR({}))
+        self.assertEqual(answer, PlateReading("А123ВС196", self.box, .95))
+        np.testing.assert_array_equal(self.frame, before)
+
+    def test_bright_obstruction_requires_agreement_and_cannot_change_other_characters(self):
+        # A thin bright strip interrupts both edges of the plate and a letter.
+        plate = self.frame[60:100, 20:220]
+        plate[3:-3, 5:-5] = 210
+        plate[12:32, 97:101] = 10
+        plate[12:32, 106:110] = 10
+        plate[:, 102:106] = 180
+        before = self.frame.copy()
+        original = OcrResult("A123TC196", [.99] * 4 + [.52] + [.99] * 4)
+
+        def read(first, second, *, raw=original, fast=None, threshold=.75):
+            specialist = CropOCR({(40, 200): raw, (40, 196): first, (44, 196): second})
+            return read_plate(self.frame, self.box, specialist, threshold, rectify=True,
+                              fast_ocr=fast or CropOCR({}))
+
+        self.assertEqual(read(self.clear, self.clear), PlateReading("А123ВС196", self.box, .95))
+        np.testing.assert_array_equal(self.frame, before)
+        for other in (None, self.short, OcrResult("A123BC196", .89), OcrResult("A123HC196", .99)):
+            self.assertIsNone(read(self.clear, other))
+        for changed in ("A123BC197", "A124BC196", "A123BC19"):
+            wrong = OcrResult(changed, .99)
+            self.assertIsNone(read(wrong, wrong))
+        self.assertIsNone(read(self.clear, self.clear, threshold=.98))
+        self.assertIsNone(read(self.clear, self.clear, raw=OcrResult("A123TC196", .55)))
+        conflict = OcrResult("A123BC197", .85)
+        self.assertIsNone(read(self.clear, self.clear, fast=CropOCR({(40, 200): conflict, (52, 200): conflict})))
+        # Ordinary spacing between strokes does not cross the frame.
+        plate[:3, 102:106] = 0
+        self.assertIsNone(read(self.clear, self.clear))
+
+    def test_strong_full_readings_from_both_models_can_confirm_the_rectified_sign(self):
+        cv2.rectangle(self.frame, (28, 63), (212, 97), (235,) * 3, -1)
+        specialist = CropOCR({(42, 202): self.clear})
+        fast = CropOCR({(40, 200): self.clear})
+        self.assertEqual(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=fast),
+                         PlateReading("А123ВС196", self.box, .95))
+        weak = CropOCR({(40, 200): OcrResult("A123BC196", .82)})
+        self.assertIsNone(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=weak))
+
+    def test_alignment_does_not_override_repeated_evidence_of_a_different_region(self):
+        cv2.rectangle(self.frame, (28, 63), (212, 97), (235,) * 3, -1)
+        specialist = CropOCR({(42, 202): self.clear, (48, 208): self.clear})
+        alternate = OcrResult("A123BC496", .85)
+        fast = CropOCR({(40, 200): alternate, (52, 200): alternate})
+        self.assertIsNone(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=fast))
+
+    def test_conflicting_letter_across_original_and_rectified_crops_blocks_the_reading(self):
+        cv2.rectangle(self.frame, (28, 63), (212, 97), (235,) * 3, -1)
+        first = OcrResult("H892AT52", .98)
+        second = OcrResult("M892AT52", .94)
+        fast = CropOCR({(40, 200): first, (72, 224): second})
+        specialist = CropOCR({(42, 202): second})
+        self.assertIsNone(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=fast))
+
+    def test_bad_first_character_cannot_confirm_a_plate_but_the_region_can_flag_a_conflict(self):
+        cv2.rectangle(self.frame, (28, 63), (212, 97), (235,) * 3, -1)
+        fast = CropOCR({(56, 216): OcrResult("1273PT196", [.83] + [.98] * 8)})
+        conflict = OcrResult("T273PT496", .97)
+        specialist = CropOCR({(42, 202): conflict, (48, 208): conflict})
+        self.assertIsNone(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=fast))
+        plausible = CropOCR({(42, 202): OcrResult("T273PT196", .97)})
+        self.assertIsNone(read_plate(self.frame, self.box, plausible, .75, rectify=True, fast_ocr=fast))
 
     def test_changed_text_requires_two_confident_matching_crops(self):
         partial = OcrResult("123BC196", 0.90)

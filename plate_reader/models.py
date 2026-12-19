@@ -9,18 +9,21 @@ import cv2
 import httpx
 import numpy as np
 import onnxruntime as ort
-from fast_alpr import ALPR
+from fast_alpr import ALPR, OcrResult
 from fast_alpr.default_ocr import DefaultOCR
 
 from .config import Settings
 from .reading import HYBRID_CONFIDENCE, Box, PlateReading, confident_reading, read_plate
 from .russian_ocr import MODEL_SHA256, MODEL_URL, RussianOCR
+from .tracking import overlap
 
 __all__ = ["DEVICES", "OCR_MODELS", "Box", "PlateReading", "RecognitionModels", "confident_reading",
            "download_model", "read_plate"]
 
 YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
 VEHICLE_CLASSES = [2, 5, 7]  # COCO car, bus, truck
+VEHICLE_CONFIDENCE = .30
+VEHICLE_RETRY_CONFIDENCE = .25
 OCR_MODELS = ("global", "lddl-ru", "hybrid")
 GLOBAL_OCR = "cct-xs-v2-global-model"
 DEVICES = ("auto", "cpu", "cuda")
@@ -72,6 +75,16 @@ def download_model(path: Path, url: str, sha256: str | None = None) -> None:
         temporary.unlink(missing_ok=True)
 
 
+class GlobalOCR(DefaultOCR):
+    """Evaluate the different RGB crops of one plate in a single CCT call."""
+
+    def predict_many(self, crops: list[np.ndarray]) -> list[OcrResult]:
+        rgb = [cv2.cvtColor(crop, cv2.COLOR_BGR2RGB) for crop in crops]
+        predictions = self.ocr_model.run(rgb, return_confidence=True)
+        return [OcrResult(p.plate, p.char_probs.tolist() if p.char_probs is not None else 0.0)
+                for p in predictions]
+
+
 class RecognitionModels:
     @classmethod
     def ready(cls, model_dir: Path, settings: Settings, *, ocr_model: str, rectify: bool,
@@ -116,7 +129,7 @@ class RecognitionModels:
             ocr = RussianOCR(path, options, providers)
         elif ocr_model != "global":
             raise ValueError(f"Неизвестная модель OCR {ocr_model}.")
-        self.fast_ocr = (DefaultOCR(hub_ocr_model=GLOBAL_OCR, providers=providers, sess_options=options)
+        self.fast_ocr = (GlobalOCR(hub_ocr_model=GLOBAL_OCR, providers=providers, sess_options=options)
                          if ocr_model == "hybrid" else None)
         self.rectify = rectify
         self.plate_model = ALPR(
@@ -143,30 +156,52 @@ class RecognitionModels:
         crop = frame[:48, :200]
         self.plate_model.ocr.predict(crop)
         if self.fast_ocr:
-            self.fast_ocr.predict(crop)
+            self.fast_ocr.predict_many([crop] * 3)
 
     def vehicles(self, frame: np.ndarray) -> list[Box]:
         height, width = frame.shape[:2]
         scale = 416 / max(height, width)
         resized = cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale))))
+        candidates = self._vehicle_candidates(resized, width, height, scale)
+        strong = [box for box, score in candidates if score >= VEHICLE_CONFIDENCE]
+        if strong or not candidates:
+            return strong
+
+        # A close-up can lose most of the car outline beyond the frame.
+        # Only retry a near miss that covers at least half of the scene.
+        initial, _ = candidates[0]
+        left, top, right, bottom = initial
+        if (right - left) * (bottom - top) < .5 * width * height:
+            return []
+        mirrored = self._vehicle_candidates(cv2.flip(resized, 1), width, height, scale)
+        for (x1, y1, x2, y2), score in mirrored:
+            other = (width - x2, y1, width - x1, y2)
+            if score >= VEHICLE_CONFIDENCE and overlap(initial, other) >= .6:
+                # Retain the extent of both detections for the plate search.
+                return [(min(left, other[0]), min(top, y1), max(right, other[2]), max(bottom, y2))]
+        return []
+
+    def _vehicle_candidates(self, resized: np.ndarray, width: int, height: int,
+                            scale: float) -> list[tuple[Box, float]]:
         padded = np.full((416, 416, 3), 114, dtype=np.uint8)
         padded[:resized.shape[0], :resized.shape[1]] = resized
         image = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32)
         output = self.vehicle_detector.run(None, {self.vehicle_input: image})[0][0]
         scores = output[:, 4] * output[:, 5:][:, VEHICLE_CLASSES].max(axis=1)
-        valid = (scores >= 0.30) & np.isin(output[:, 5:].argmax(axis=1), VEHICLE_CLASSES)
+        valid = (scores >= VEHICLE_RETRY_CONFIDENCE) & np.isin(output[:, 5:].argmax(axis=1), VEHICLE_CLASSES)
         if not valid.any():
             return []
         centers = (output[valid, :2] + self.grid[valid]) * self.strides[valid]
         sizes = np.exp(output[valid, 2:4]) * self.strides[valid]
         boxes = np.column_stack((centers - sizes / 2, sizes)) / scale
-        indices = cv2.dnn.NMSBoxes(boxes.tolist(), scores[valid].tolist(), 0.30, 0.45)
+        scores = scores[valid]
+        indices = cv2.dnn.NMSBoxes(boxes.tolist(), scores.tolist(), VEHICLE_RETRY_CONFIDENCE, 0.45)
         result = []
         for index in np.asarray(indices).reshape(-1):
             x, y, w, h = boxes[index]
             box = (max(0, int(x)), max(0, int(y)), min(width, int(x + w)), min(height, int(y + h)))
             if box[2] - box[0] >= 12 and box[3] - box[1] >= 12:
-                result.append(box)
+                result.append((box, float(scores[index])))
         return result
 
     def readings(self, frame: np.ndarray, vehicle: Box) -> list[PlateReading]:

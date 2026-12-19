@@ -11,6 +11,7 @@ from scipy.optimize import linear_sum_assignment
 from .config import Camera, Settings
 from .focus import CameraFocus
 from .plates import PLATE
+from .proposals import stroke_windows
 from .reading import Box, PlateReading
 
 STATIONARY_OVERLAP = 0.85
@@ -73,6 +74,7 @@ class Track:
     candidate: Candidate | None = None
     recorded: bool = False
     before_gap: tuple[Box, str] | None = None
+    plate_only: bool = False
 
     def update(self, box: Box, frame_time: float) -> None:
         delta = max(0.001, frame_time - self.last_seen)
@@ -139,7 +141,7 @@ class PassageTracker:
 
     def update(self, boxes: list[Box], frame_time: float, appeared_at: float,
                width: int, height: int,
-               read_plate: Callable[[Box], PlateReading | None]) -> list[Track]:
+               read_plate: Callable[[Box], PlateReading | None], isolated: set[Box]) -> list[Track]:
         self.tracks = [track for track in self.tracks
                        if frame_time - track.last_seen <= self.occlusion_seconds]
         visible: list[Track] = []
@@ -150,11 +152,24 @@ class PassageTracker:
                                for track in self.tracks])
             scores[scores < 0.19] = 0
             self._resolve_enclosures(scores, boxes, read_plate)
+            # A plate and the whole car have very different areas. Across that
+            # transition require both identity and location, never geometry alone.
+            for i, track in enumerate(self.tracks):
+                for j, box in enumerate(boxes):
+                    if track.plate_only == (box in isolated):
+                        continue
+                    reading = read_plate(box)
+                    scores[i, j] = float(bool(reading and track.candidate
+                                              and reading.text == track.candidate.text
+                                              and plate_center_in_box(reading, track.box)))
             previous, current = linear_sum_assignment(scores, maximize=True)
             for track_index, box_index in zip(previous, current):
                 if scores[track_index, box_index] > 0:
                     track = self.tracks[track_index]
                     track.update(boxes[box_index], frame_time)
+                    if track.plate_only != (track.box in isolated):
+                        track.plate_only = not track.plate_only
+                        track.velocity = (0, 0)
                     visible.append(track)
                     matched_tracks.add(track_index)
                     matched_boxes.add(box_index)
@@ -162,7 +177,8 @@ class PassageTracker:
                        if index in matched_tracks or not track.leaving(width, height)]
         for index, box in enumerate(boxes):
             if index not in matched_boxes:
-                track = Track(box, frame_time, None if self.first_frame else appeared_at)
+                track = Track(box, frame_time, None if self.first_frame or box in isolated else appeared_at,
+                              plate_only=box in isolated)
                 self.tracks.append(track)
                 visible.append(track)
         self.first_frame = False
@@ -241,9 +257,22 @@ class PassageReader:
                 read_clock: Callable[[], float], save: Callable[[Recognition], None]) -> int:
         height, width = frame.shape[:2]
         boxes = self.detect_vehicles(frame)
+        isolated: dict[Box, PlateReading] = {}
+        for window in stroke_windows(frame):
+            cx, cy = center(window)
+            if any(x <= cx < right and y <= cy < bottom for x, y, right, bottom in boxes):
+                continue
+            for reading in self.models.readings(frame, window):
+                if (reading.score >= self.settings.ocr_confidence and PLATE.fullmatch(reading.text)
+                        and plate_center_in_box(reading, window)
+                        and not any(plate_center_in_box(reading, box) for box in boxes)
+                        and not any(overlap(reading.box, other) >= .4 for other in isolated)):
+                    isolated[reading.box] = reading
 
         @cache
         def read_plate(box: Box) -> PlateReading | None:
+            if box in isolated:
+                return isolated[box]
             matching = [
                 reading for reading in self.models.readings(frame, box)
                 if reading.score >= self.settings.ocr_confidence
@@ -262,7 +291,8 @@ class PassageReader:
                 before_gap = [(t.box, t.candidate.text) for t in self.visible if t.recorded and t.candidate]
             self.reset()
         self.previous_time = frame_time
-        self.visible = self.tracker.update(boxes, frame_time, appeared_at, width, height, read_plate)
+        self.visible = self.tracker.update([*boxes, *isolated], frame_time, appeared_at, width, height,
+                                           read_plate, set(isolated))
         saved = 0
         for track in self.visible:
             if track.recorded:
