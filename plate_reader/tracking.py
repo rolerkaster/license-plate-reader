@@ -15,6 +15,7 @@ from .proposals import stroke_windows
 from .reading import Box, PlateReading
 
 STATIONARY_OVERLAP = 0.85
+RECONNECT_WINDOW = 60
 
 
 class RecognitionBackend(Protocol):
@@ -65,6 +66,13 @@ def snapshot_jpeg(crop: np.ndarray, *, max_width: int | None = None) -> bytes | 
     return image.tobytes() if ok else None
 
 
+@dataclass(frozen=True)
+class ConfirmedPosition:
+    box: Box
+    text: str
+    seen_at: float
+
+
 @dataclass
 class Track:
     box: Box
@@ -73,7 +81,7 @@ class Track:
     velocity: tuple[float, float] = (0, 0)
     candidate: Candidate | None = None
     recorded: bool = False
-    before_gap: tuple[Box, str] | None = None
+    before_gap: ConfirmedPosition | None = None
     plate_only: bool = False
 
     def update(self, box: Box, frame_time: float) -> None:
@@ -83,7 +91,7 @@ class Track:
         self.velocity = ((x - old_x) / delta, (y - old_y) / delta)
         self.box = box
         self.last_seen = frame_time
-        if self.before_gap and overlap(self.before_gap[0], box) < STATIONARY_OVERLAP:
+        if self.before_gap and overlap(self.before_gap.box, box) < STATIONARY_OVERLAP:
             self.before_gap = None
 
     def leaving(self, width: int, height: int) -> bool:
@@ -229,6 +237,30 @@ class PassageReader:
         self.tracker = PassageTracker(self.settings.occlusion_seconds)
         self.visible: list[Track] = []
         self.previous_time: float | None = None
+        self.previous_size: tuple[int, int] | None = None
+        self.connection: int | None = None
+
+    def _resume(self, frame_time: float, size: tuple[int, int], connection: int | None) -> list[ConfirmedPosition]:
+        """A missing interval can preserve a confirmed identity, never an OCR vote."""
+        positions = []
+        if self.previous_time is not None:
+            gap = frame_time - self.previous_time
+            reconnected = connection != self.connection
+            if size != self.previous_size or gap < 0:
+                self.reset()
+            elif reconnected or gap > self.settings.occlusion_seconds:
+                limit = RECONNECT_WINDOW if reconnected else self.settings.stream_timeout_seconds
+                for track in self.visible:
+                    position = track.before_gap
+                    if track.recorded and track.candidate:
+                        position = ConfirmedPosition(track.box, track.candidate.text, track.last_seen)
+                    if position and frame_time - position.seen_at <= limit:
+                        positions.append(position)
+                self.reset()
+        self.previous_time = frame_time
+        self.previous_size = size
+        self.connection = connection
+        return positions
 
     def detect_vehicles(self, frame: np.ndarray) -> list[Box]:
         boxes = self.models.vehicles(frame)
@@ -254,7 +286,8 @@ class PassageReader:
         return expanded
 
     def process(self, frame: np.ndarray, frame_time: float, appeared_at: float,
-                read_clock: Callable[[], float], save: Callable[[Recognition], None]) -> int:
+                read_clock: Callable[[], float], save: Callable[[Recognition], None], *,
+                connection: int | None = None) -> int:
         height, width = frame.shape[:2]
         boxes = self.detect_vehicles(frame)
         isolated: dict[Box, PlateReading] = {}
@@ -283,21 +316,14 @@ class PassageReader:
                 return None
             return max(matching, key=lambda match: match.score)
 
-        # A break in sampling is different from observing an empty road. On the
-        # same connection only, remember stationary cars for re-confirmation.
-        before_gap = []
-        if self.previous_time is not None and frame_time - self.previous_time > self.settings.occlusion_seconds:
-            if frame_time - self.previous_time <= self.settings.stream_timeout_seconds:
-                before_gap = [(t.box, t.candidate.text) for t in self.visible if t.recorded and t.candidate]
-            self.reset()
-        self.previous_time = frame_time
+        before_gap = self._resume(frame_time, (width, height), connection)
         self.visible = self.tracker.update([*boxes, *isolated], frame_time, appeared_at, width, height,
                                            read_plate, set(isolated))
         saved = 0
         for track in self.visible:
             if track.recorded:
                 continue
-            matches = [item for item in before_gap if overlap(item[0], track.box) >= STATIONARY_OVERLAP]
+            matches = [item for item in before_gap if overlap(item.box, track.box) >= STATIONARY_OVERLAP]
             if len(matches) == 1:
                 track.before_gap = matches[0]
             reading = read_plate(track.box)
@@ -319,7 +345,7 @@ class PassageReader:
             candidate.count += 1
             candidate.last_seen = frame_time
             if candidate.count >= self.settings.confirmation_frames:
-                if track.before_gap and candidate.text == track.before_gap[1]:
+                if track.before_gap and candidate.text == track.before_gap.text:
                     track.recorded = True
                     continue
                 save(Recognition(self.camera.id, self.camera.name, candidate.text, track.appeared_at,

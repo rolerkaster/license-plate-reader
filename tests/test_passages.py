@@ -39,7 +39,7 @@ class PassageTest(unittest.TestCase):
         self.observations: list[Recognition] = []
 
     def process(self, frame_time: float, detections: dict[Box, PlateReading | None],
-                *, camera_id: str = "entrance") -> None:
+                *, camera_id: str = "entrance", connection: int | None = None) -> None:
         self.scene.detections = detections
         image = np.zeros((300, 400, 3), dtype=np.uint8)
         for reading in detections.values():
@@ -52,7 +52,8 @@ class PassageTest(unittest.TestCase):
             image[top:bottom, middle:right] = right_band
         captured_at = 100 + frame_time
         reader = self.readers[camera_id]
-        reader.process(image, frame_time, captured_at, lambda: captured_at + 0.125, self.observations.append)
+        reader.process(image, frame_time, captured_at, lambda: captured_at + 0.125, self.observations.append,
+                       connection=connection)
 
     def test_stationary_car_is_recorded_once_while_plate_remains_readable(self):
         self.process(0, {})
@@ -99,6 +100,18 @@ class PassageTest(unittest.TestCase):
         self.process(7.25, {CAR: replacement})
         self.assertEqual([(row.plate, row.appeared_at) for row in self.observations],
                          [("А123ВС77", None), ("Х456МТ196", None)])
+
+    def test_returning_car_after_reconnect_is_recorded_if_it_moved_or_the_road_was_empty(self):
+        elsewhere = (20, 100, 120, 200)
+        shifted = PlateReading(CAR_PLATE.text, (50, 160, 100, 172), .95)
+        for tick in (0, .4):
+            self.process(tick, {CAR: CAR_PLATE}, connection=1)
+        for tick in (4, 4.4):
+            self.process(tick, {elsewhere: shifted}, connection=2)
+        self.process(5, {}, connection=2)
+        for tick in (7, 7.4):
+            self.process(tick, {elsewhere: shifted}, connection=3)
+        self.assertEqual([row.plate for row in self.observations], [CAR_PLATE.text] * 3)
 
     def test_seen_empty_road_or_new_connection_does_not_hide_a_returning_car(self):
         for start in (0, 7, 14):

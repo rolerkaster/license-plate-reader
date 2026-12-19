@@ -300,13 +300,12 @@ class CameraWorker:
             if frame is None:
                 continue
             if frame.connection != connection:
-                self.reader.reset()
                 next_tick = 0.0
             last_tick, connection = frame.received_tick, frame.connection
             next_tick = max(next_tick + interval, last_tick + interval * 0.5)
             try:
                 found = self.reader.process(frame.image, frame.received_tick, frame.received_at,
-                                            time, self.journal.append)
+                                            time, self.journal.append, connection=connection)
             except Exception as error:  # noqa: BLE001 — isolate one frame, never log exception payloads
                 # This is the boundary of a long-lived worker. Some native model
                 # exceptions inherit directly from Exception and may include user data.

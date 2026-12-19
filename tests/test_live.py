@@ -14,7 +14,7 @@ import numpy as np
 from plate_reader.config import Camera, Settings
 from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
-from plate_reader.streams import CameraWorker, mjpeg_frames
+from plate_reader.streams import CameraWorker, Frame, mjpeg_frames
 from plate_reader.web import Operator, create_app
 
 
@@ -50,6 +50,50 @@ class StreamTest(unittest.TestCase):
 
 
 class LiveTest(unittest.IsolatedAsyncioTestCase):
+    def test_reconnect_confirms_again_before_reusing_a_stationary_passage(self):
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,))
+        dark = np.full((160, 240, 3), 60, np.uint8)
+        light = np.full_like(dark, 180)
+
+        def replay(sequence):
+            entries = []
+            worker = CameraWorker(camera, settings, Car(), entries)
+            samples = iter(sequence)
+            states = []
+
+            def advance(connection, after):
+                if worker.overlay:
+                    states.append((len(entries), worker.overlay.vehicles[0][1]))
+                sample = next(samples, None)
+                if sample is None:
+                    worker.stop()
+                    return None
+                tick, generation, image = sample
+                worker.latest = Frame(image, tick, tick, generation)
+                return worker.latest
+
+            with patch.object(worker, "wait_for_frame", side_effect=advance):
+                worker.recognize()
+            return states
+
+        first = [(0, 1, dark), (.4, 1, dark)]
+        for gap in (1.1, 7, 47):
+            with self.subTest(gap=gap):
+                start = .4 + gap
+                states = replay(first + [(start, 3, dark), (start + .4, 3, dark)])
+                self.assertEqual(states, [(0, ""), (1, "А123ВС77"), (1, ""), (1, "А123ВС77")])
+        # Do not carry a vote over a disconnection, even under the normal occlusion limit.
+        self.assertEqual(replay(first[:1] + [(1.1, 2, dark), (1.5, 2, dark)]),
+                         [(0, ""), (0, ""), (1, "А123ВС77")])
+        # Two short drops with only one observation between them cannot create a duplicate.
+        self.assertEqual(replay(first + [(5, 2, dark), (10, 3, dark), (10.4, 3, dark)])[-1],
+                         (1, "А123ВС77"))
+        for image, start, text in ((light, 2, "Х456МТ196"), (dark, 65, "А123ВС77"),
+                                   (dark.repeat(2, axis=0), 2, "А123ВС77")):
+            with self.subTest(shape=image.shape, start=start, text=text):
+                self.assertEqual(replay(first + [(start, 2, image), (start + .4, 2, image)])[-1], (2, text))
+
     def test_vpn_limit_and_retries_reduce_traffic_without_changing_analysis_settings(self):
         camera = Camera("a", "Въезд", 1)
         settings = Settings((camera,), stream_url="http://example.test/stream", max_fps=4)
@@ -344,8 +388,15 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await client.get(first)).status_code, 204)
         self.assertEqual((await client.get(second)).status_code, 200)
         outage.clear()
-        await wait_for("/entries", "А123ВС 77</span>", count=2)
-        self.assertEqual((await client.get(first)).status_code, 200)
+        await wait_for("/camera-status", '"state":"live"', count=2)
+        async with asyncio.timeout(5):
+            while True:
+                resumed = await client.get(first + "&overlay=separate")
+                if "A123BC77" in resumed.headers.get("X-Vehicles", ""):
+                    break
+                await asyncio.sleep(.05)
+        # Re-confirm the stationary car on fresh frames without a second journal entry.
+        self.assertEqual((await client.get("/entries")).text.count("А123ВС 77</span>"), 1)
         status = await client.get("/camera-status")
         self.assertNotIn("private", status.text)
         recovered, uninterrupted = status.json()
