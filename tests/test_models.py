@@ -160,6 +160,39 @@ class PlateReadingTest(unittest.TestCase):
         self.assertEqual(read_plate(self.frame, box, agreed, .75, fast_ocr=CropOCR({})),
                          PlateReading("Е992ОМ66", box, .96))
 
+    def test_tiny_sign_needs_the_same_complete_text_from_both_models(self):
+        box = (45, 50, 96, 66)
+        certain = CropOCR({(16, 51): self.clear, (20, 51): self.clear})
+        for alternate in (None, OcrResult("A123BC166", .996), OcrResult("A123BC196", .88), self.short):
+            with self.subTest(alternate=alternate):
+                other = CropOCR({(16, 51): alternate, (20, 51): alternate})
+                self.assertIsNone(read_plate(self.frame, box, certain, .75, fast_ocr=other))
+                self.assertIsNone(read_plate(self.frame, box, other, .75, fast_ocr=certain))
+        self.assertEqual(read_plate(self.frame, box, certain, .75, fast_ocr=certain),
+                         PlateReading("А123ВС196", box, .95))
+
+    def test_repeated_fast_answer_can_drop_a_region_digit_on_a_small_sign(self):
+        box = (45, 50, 118, 76)
+        fast = CropOCR({(26, 73): self.short, (34, 73): self.short})
+        self.assertIsNone(read_plate(self.frame, box, CropOCR({}), .75, fast_ocr=fast))
+        specialist = CropOCR({(26, 73): self.clear, (34, 73): self.clear})
+        self.assertEqual(read_plate(self.frame, box, specialist, .75, fast_ocr=fast),
+                         PlateReading("А123ВС196", box, .95))
+        self.assertEqual(read_plate(self.frame, box, fast, .75, fast_ocr=fast),
+                         PlateReading("А123ВС19", box, .96))
+
+    def test_sloping_sign_can_be_verified_after_inconclusive_perspective_correction(self):
+        box = (45, 50, 111, 73)
+        for y in (53, 65):
+            cv2.line(self.frame, (46, y), (110, y + 6), (210,) * 3, 2)
+        aligned = np.zeros((56, 216, 3), np.uint8)
+        with patch("plate_reader.reading.rectify_plate", return_value=aligned):
+            for tight, expected in ((self.clear, PlateReading("А123ВС196", box, .95)), (self.short, None)):
+                specialist = CropOCR({(42, 202): tight, (48, 208): OcrResult("A123BC196", .89),
+                                      (52, 200): self.clear, (58, 200): self.clear})
+                self.assertEqual(read_plate(self.frame, box, specialist, .75, rectify=True, fast_ocr=CropOCR({})),
+                                 expected)
+
     def test_hybrid_recovers_a_sign_from_two_matching_rectified_crops(self):
         cv2.rectangle(self.frame, (28, 63), (212, 97), (235,) * 3, -1)
         before = self.frame.copy()

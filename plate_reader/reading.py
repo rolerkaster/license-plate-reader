@@ -14,6 +14,7 @@ Box = tuple[int, int, int, int]
 HYBRID_CONFIDENCE = 0.90
 REGION_WARNING_CONFIDENCE = 0.80
 SMALL_PLATE_WIDTH = 120
+CROSS_CHECK_WIDTH = 64
 
 
 @dataclass(frozen=True)
@@ -255,6 +256,17 @@ def read_sloping(crop: np.ndarray, specialist: BaseOCR, evidence: FastEvidence) 
     return min(votes, key=lambda vote: vote.score) if votes[0].text == votes[1].text else None
 
 
+def cross_check_tiny(views: list[np.ndarray], specialist: BaseOCR, evidence: FastEvidence) -> PlateReading | None:
+    """Two crops of a tiny region can give the same wrong answer from one model."""
+    if len(evidence.strong) != 1:
+        return None
+    for view in views:
+        match = confident_reading(specialist.predict(view), evidence.box, evidence.threshold)
+        if match:
+            return match if match.text in evidence.strong and not evidence.disputes(match) else None
+    return None
+
+
 def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
                 min_confidence: float, aligned: np.ndarray | None, *, rectify: bool) -> PlateReading | None:
     """Try independent CCT crops first and reserve the larger model for harder signs."""
@@ -262,22 +274,33 @@ def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
     evidence = FastEvidence(box, threshold)
     crops = plate_crops(frame, box)
     height, width = crops[0].shape[:2]
+
+    def sufficient(reading: PlateReading) -> bool:
+        # A small region can lose a digit on every crop seen by the same model.
+        if width < CROSS_CHECK_WIDTH:
+            return False
+        if width >= SMALL_PLATE_WIDTH or len(reading.text) == 9:
+            return True
+        return aligned is not None and not has_three_region_digits(aligned)
+
     if width >= 2.1 * height:
         reading = consensus(crops, fast, evidence, enhance=True)
-        if reading:
+        if reading and sufficient(reading):
             return reading
-    if rectify and aligned is None and 40 <= width < SMALL_PLATE_WIDTH and 2.1 * height <= width <= 3.4 * height:
-        reading = read_sloping(crops[0], specialist, evidence)
-        if reading:
-            return reading
-    tight = None
     if aligned is not None:
         corrected = (aligned,
                      cv2.copyMakeBorder(aligned, 2, 2, 2, 2, cv2.BORDER_REPLICATE),
                      cv2.copyMakeBorder(aligned, 8, 8, 4, 4, cv2.BORDER_REPLICATE))
         reading = consensus(corrected, fast, evidence, enhance=False)
-        if reading:
+        if reading and sufficient(reading):
             return reading
+    if width < CROSS_CHECK_WIDTH:
+        views = [aligned[7:-7, 7:-7]] if aligned is not None else []
+        if width >= 2.1 * height:
+            views.append(crops[0])
+        return cross_check_tiny(views, specialist, evidence)
+    tight = None
+    if aligned is not None:
         # The rectifier leaves an 8 px rim. First retain just 1 px, then
         # verify the whole text with 4 px of surrounding context.
         tight = confident_reading(specialist.predict(aligned[7:-7, 7:-7]), box, threshold)
@@ -291,9 +314,11 @@ def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
                 if check.text != tight.text:
                     return None
                 return min(tight, check, key=lambda match: match.score)
-        if width < 2.7 * height:
-            return None
-    if width < 2.1 * height:
+    if rectify and width < SMALL_PLATE_WIDTH and 2.1 * height <= width <= 3.5 * height:
+        reading = read_sloping(crops[0], specialist, evidence)
+        if reading:
+            return reading if not tight or tight.text == reading.text else None
+    if width < 2.1 * height or (aligned is not None and width < 2.7 * height):
         return None
     raw = specialist.predict(crops[0])
     result = confident_reading(raw, box, threshold)
