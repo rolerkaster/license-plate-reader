@@ -144,6 +144,8 @@ async function refresh() {
         if (diagnostics) {
           diagnostics.querySelector('.interruptions').textContent = camera.reconnects || '';
           diagnostics.querySelector('.input-rate').textContent = camera.input_fps.toFixed(1) + ' кадр/с';
+          const requested = diagnostics.querySelector('.requested-rate');
+          if (requested) requested.textContent = camera.requested_fps + ' кадр/с';
           const bandwidth = diagnostics.querySelector('.bandwidth');
           bandwidth.hidden = !Number.isFinite(camera.input_mbps);
           if (!bandwidth.hidden) bandwidth.querySelector('dd').textContent = camera.input_mbps.toFixed(2) + ' Мбит/с';

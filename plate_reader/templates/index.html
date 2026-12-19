@@ -67,6 +67,9 @@
             <div><dt>Кадр камеры</dt><dd class="source-size">—</dd></div>
             <div><dt>Кадр в браузере</dt><dd class="browser-size">—</dd></div>
             <div><dt>Входящий поток</dt><dd class="input-rate">{{ camera.input_fps }} кадр/с</dd></div>
+            {% if camera.requested_fps is number %}
+            <div><dt>Лимит ZoneMinder</dt><dd class="requested-rate">{{ camera.requested_fps }} кадр/с</dd></div>
+            {% endif %}
             <div class="bandwidth" {% if camera.input_mbps is not number %}hidden{% endif %}>
               <dt>Трафик MJPEG</dt><dd>{{ camera.input_mbps }} Мбит/с</dd>
             </div>

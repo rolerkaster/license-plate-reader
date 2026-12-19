@@ -88,14 +88,18 @@ def zoneminder_auth(client: httpx.Client, login_url: str | None) -> dict[str, st
     raise ValueError("У ZoneMinder нет токена для живого потока")
 
 
-def http_frames(camera: Camera, settings: Settings) -> Generator[CameraImage, None, None]:
+def request_limit(settings: Settings) -> int:
+    return min(settings.max_fps or 30, max(settings.preview_fps, ceil(settings.analysis_fps)))
+
+
+def http_frames(camera: Camera, settings: Settings, *, fps: int | None = None) -> Generator[CameraImage, None, None]:
     if settings.stream_url is None:
         raise ValueError("Не настроен URL потока ZoneMinder")
     # ZoneMinder is reached via VPN. Keep SSL_CERT_FILE usable without proxy settings.
     with httpx.Client(timeout=httpx.Timeout(settings.stream_timeout_seconds, connect=8), follow_redirects=False,
                       trust_env=settings.use_proxy, verify=ssl.create_default_context()) as client:
         params = {"mode": "jpeg", "monitor": str(camera.monitor),
-                  "maxfps": str(max(settings.preview_fps, ceil(settings.analysis_fps))), "buffer": "0"}
+                  "maxfps": str(fps or request_limit(settings)), "buffer": "0"}
         params.update(zoneminder_auth(client, settings.login_url))
         url = httpx.URL(settings.stream_url)
         url = url.copy_with(params=[*url.params.multi_items(), *params.items()])
@@ -182,6 +186,7 @@ class CameraWorker:
         self.problem = ""
         self.last_frame_at = 0.0
         self.reconnects = 0
+        self.requested_fps = None if camera.rtsp_env else request_limit(settings)
         self.last_failure = ""
         self.analysis_errors = 0
         self.last_analysis_error = ""
@@ -217,7 +222,7 @@ class CameraWorker:
             problem = "Поток прерван."
             frames = (rtsp_frames(environ[self.camera.rtsp_env], self.settings.stream_timeout_seconds)
                       if self.camera.rtsp_env
-                      else http_frames(self.camera, self.settings))
+                      else http_frames(self.camera, self.settings, fps=self.requested_fps))
             try:
                 for captured in frames:
                     if self.stop_event.is_set():
@@ -265,6 +270,14 @@ class CameraWorker:
             log.warning("%s · %s Повтор через %d с · сбоев %d",
                         self.camera.name, problem, backoff, self.reconnects)
             self.stop_event.wait(backoff)
+            if self.requested_fps and stable_since is not None and not self.stop_event.is_set():
+                # Only change the rate when reconnecting. A failed login or
+                # unavailable VPN tells us nothing about bandwidth.
+                stable_seconds = self.last_frame_at - stable_since
+                if stable_seconds < 10:
+                    self.requested_fps = max(1, self.requested_fps // 2)
+                elif stable_seconds >= 60:
+                    self.requested_fps = min(request_limit(self.settings), self.requested_fps * 2)
             backoff = min(backoff * 2, 15)
 
     def wait_for_frame(self, connection: int, after: float) -> Frame | None:
@@ -373,7 +386,7 @@ class CameraWorker:
             performance += f" · до записи {delay * 1000:.0f} мс"
         return {"id": self.camera.id, "name": self.camera.name, "state": state,
                 "input_fps": input_rate, "preview_fps": preview_rate, "analysis_fps": analysis_rate,
-                "input_mbps": input_mbps, "analysis_ms": analysis_ms,
+                "input_mbps": input_mbps, "analysis_ms": analysis_ms, "requested_fps": self.requested_fps,
                 "reconnects": reconnects, "last_failure": last_failure,
                 "analysis_errors": analysis_errors, "last_analysis_error": last_analysis_error,
                 "label": labels[state], "performance": problem or performance}

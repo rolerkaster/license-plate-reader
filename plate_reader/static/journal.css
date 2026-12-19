@@ -173,6 +173,12 @@ dd { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywh
 .camera:fullscreen .expand path { d: path('M9 3v6H3m18 0h-6V3m0 18v-6h6M3 15h6v6'); }
 .feed img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 .feed img:not([hidden]) + span { display: none; }
+.feed.interrupted img { opacity: .55; }
+.outage {
+  position: absolute; top: .65rem; max-width: calc(100% - 1.3rem); text-align: center;
+  padding: .35rem .65rem; border-radius: 6px; font-size: .87rem; font-weight: 600;
+  background: #42280a; color: #ffe2ad; pointer-events: none;
+}
 .state[data-state='playing'], .state[data-state='done'] { color: #087455; }
 .state[data-state='error'] { color: #9c302a; }
 .legend { color: var(--muted); font-size: .86rem; display: flex; flex-wrap: wrap; gap: .45rem 1.2rem; }

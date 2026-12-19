@@ -50,6 +50,43 @@ class StreamTest(unittest.TestCase):
 
 
 class LiveTest(unittest.IsolatedAsyncioTestCase):
+    def test_vpn_limit_and_retries_reduce_traffic_without_changing_analysis_settings(self):
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url="http://example.test/stream", max_fps=4)
+        worker = CameraWorker(camera, settings, Car(), Journal(Path(self.enterContext(TemporaryDirectory())) / "db"))
+        jpeg = cv2.imencode(".jpg", np.zeros((160, 240, 3), np.uint8))[1].tobytes()
+        requests = []
+        clock = 100
+
+        class Frames(httpx.SyncByteStream):
+            def __iter__(self):
+                nonlocal clock
+                yield jpeg
+                if len(requests) == 3:
+                    for _ in range(65):
+                        clock += 1
+                        yield jpeg
+                if len(requests) == 4:
+                    worker.stop()
+                raise httpx.ReadError("interrupted")
+
+        def connect(request):
+            requests.append(int(request.url.params["maxfps"]))
+            return httpx.Response(200, stream=Frames())
+
+        with (
+            patch("httpx.HTTPTransport.handle_request", side_effect=connect),
+            patch("plate_reader.streams.monotonic", side_effect=lambda: clock),
+            patch.object(worker.stop_event, "wait", return_value=False),
+        ):
+            worker.capture()
+        self.assertEqual(requests, [4, 2, 1, 2])
+        self.assertEqual(settings.analysis_fps, 6)
+        self.assertEqual(worker.status()["requested_fps"], 2)
+        for invalid in (0, 31, True, 1.5):
+            with self.assertRaises(ValueError):
+                Settings((camera,), max_fps=invalid)
+
     def test_bad_inference_does_not_stop_later_readings_or_reopen_the_camera(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         camera = Camera("a", "Въезд", 1)

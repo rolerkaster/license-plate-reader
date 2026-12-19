@@ -120,6 +120,7 @@ function showFrames(feed) {
   const card = feed.closest('.camera');
   const state = card.querySelector('.state');
   const message = feed.querySelector('.feed-message');
+  const outage = feed.querySelector('.outage');
   const quality = feed.querySelector('.quality');
   const freeze = feed.querySelector('.freeze');
   const badge = feed.querySelector('.freeze-bar');
@@ -131,6 +132,7 @@ function showFrames(feed) {
   const view = viewport(feed, refreshQuality);
   const preference = 'quality:' + card.dataset.camera;
   let tag, loadedQuality, frameBlob, pending = false, timer, frozen = false;
+  let lastReceived;
   let frames = 0;
   let started = performance.now();
 
@@ -193,14 +195,20 @@ function showFrames(feed) {
     }
   };
 
-  function clear(text) {
-    frameBlob = null;
-    img.hidden = true;
+  function interrupted(text) {
     tag = null;
-    message.textContent = text;
     freeze.disabled = true;
-    if (sourceSize) sourceSize.textContent = browserSize.textContent = '—';
     view.clear();
+    if (!frameBlob || !img.naturalWidth) {
+      img.hidden = true;
+      message.textContent = text;
+      if (sourceSize) sourceSize.textContent = browserSize.textContent = '—';
+      return;
+    }
+    feed.classList.add('interrupted');
+    const label = text + ' · Последний кадр в ' + lastReceived.toLocaleTimeString('ru');
+    if (outage.textContent !== label) outage.textContent = label;
+    outage.hidden = false;
   }
 
   async function loadFrame(mode) {
@@ -211,7 +219,7 @@ function showFrames(feed) {
     const response = await get(url, headers);
     if (frozen) return;
     if (response.status === 204) {
-      clear(state.dataset.state === 'reconnecting' ? 'Поток прерван' : 'Ожидание кадра');
+      interrupted(state.dataset.state === 'reconnecting' ? 'Поток прерван' : 'Ожидание кадра');
       return;
     }
     if (response.status !== 200) return;
@@ -222,6 +230,9 @@ function showFrames(feed) {
       img.src = objectURL;
       await img.decode();
       frameBlob = blob;
+      lastReceived = new Date();
+      feed.classList.remove('interrupted');
+      outage.hidden = true;
       img.hidden = false;
       freeze.disabled = false;
       loadedQuality = mode;
@@ -253,7 +264,7 @@ function showFrames(feed) {
     try {
       await loadFrame(profile());
     } catch {
-      if (!frozen) clear('Не удалось получить кадр');
+      if (!frozen) interrupted('Не удалось получить кадр');
     } finally {
       pending = false;
     }

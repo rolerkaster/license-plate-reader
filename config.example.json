@@ -1,5 +1,6 @@
 {
   "zoneminder": {
+    "max_fps": 2,
     "use_proxy": false,
     "login_url": "https://zoneminder.example/zm/api/host/login.json",
     "stream_url": "https://zoneminder.example/zm/cgi-bin/nph-zms"
