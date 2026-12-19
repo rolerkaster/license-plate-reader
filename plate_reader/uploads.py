@@ -2,6 +2,7 @@
 
 import base64
 import json
+import logging
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,7 +20,9 @@ from .video import video_frames
 
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_CROP_WIDTH = 1280
+MAX_COMPARISON_BYTES = 32 * 1024 * 1024
 SAME_PLATE_OVERLAP = 0.4
+log = logging.getLogger(__name__)
 
 
 def media_type(header: bytes | bytearray) -> str | None:
@@ -86,10 +89,20 @@ def scan(source: Path | bytearray, models: RecognitionBackend, settings: Setting
     confirmed = set()
     candidates: dict[str, VideoCandidate] = {}
     frames = 0
+    settled: np.ndarray | None = None
     try:
         for seconds, image in samples(source, settings):
             frames += 1
-            readings = frame_readings(image, models, settings.ocr_confidence)
+            if (seconds is not None and settled is not None and image.shape == settled.shape
+                    and cv2.norm(image, settled, cv2.NORM_INF) == 0):
+                yield message(position=seconds, frames=frames)
+                continue
+            try:
+                readings = frame_readings(image, models, settings.ocr_confidence)
+            except Exception as error:  # noqa: BLE001 — native inference errors must not break the response stream
+                log.error("Ошибка распознавания файла (%s)", type(error).__name__)
+                yield message(error="Не удалось распознать кадр. Повторите проверку или выберите другой файл.")
+                return
             if seconds is not None:
                 candidates = {
                     text: candidate for text, candidate in candidates.items()
@@ -117,7 +130,11 @@ def scan(source: Path | bytearray, models: RecognitionBackend, settings: Setting
                 yield message(plate=display_plate(text), seconds=seconds, scene=scene,
                               jpeg=base64.b64encode(jpeg).decode("ascii"))
                 confirmed.add(text)
+                candidates.pop(text, None)
             if seconds is not None:
+                # Only skip exact repeats of a fully checked scene. Pending
+                # plates still require independent reads on subsequent frames.
+                settled = image if image.nbytes <= MAX_COMPARISON_BYTES and not candidates else None
                 yield message(position=seconds, frames=frames)
     except (OSError, ValueError, RuntimeError, cv2.error):
         yield message(error="Не удалось обработать файл. Проверьте формат и кодек.")

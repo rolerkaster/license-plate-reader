@@ -175,6 +175,32 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results[-1]["frames"], 6)
         self.assertIn("Записей пока нет.", (await self.client.get("/entries")).text)
 
+    async def test_repeated_video_frames_save_work_only_after_confirmation(self):
+        path = self.folder / "static.avi"
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"MJPG"), 6, (240, 160))
+        try:
+            for value in (0, 60, 180):
+                for _ in range(4):
+                    writer.write(np.full((160, 240, 3), value, np.uint8))
+        finally:
+            writer.release()
+        observed = []
+
+        def detect(frame, box):
+            value = int(frame[0, 0, 0])
+            observed.append(value)
+            if not value:
+                return []
+            text = "А123ВС77" if value < 128 else "Х456МТ196"
+            return [PlateReading(text, (30, 100, 210, 140), .96)]
+
+        self.models.readings = detect
+        response = await self.client.post("/recognize", headers=self.headers, content=path.read_bytes())
+        results = events(response)
+        self.assertEqual([r["plate"] for r in results if "plate" in r], ["А123ВС 77", "Х456МТ 196"])
+        self.assertEqual([r["frames"] for r in results if "position" in r], list(range(1, 13)))
+        self.assertEqual(len(observed), 5)
+
     async def test_alternating_region_at_one_position_never_confirms_either_version(self):
         path = self.folder / "conflict.avi"
         writer = cv2.VideoWriter(str(path), cv2.VideoWriter.fourcc(*"MJPG"), 6, (240, 160))
@@ -191,6 +217,21 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.models.readings = detect
         response = await self.client.post("/recognize", headers=self.headers, content=path.read_bytes())
         self.assertEqual([r["plate"] for r in events(response) if "plate" in r], [])
+
+    async def test_native_inference_error_returns_a_safe_result_and_releases_the_next_upload(self):
+        class InferenceFailure(Exception):
+            pass
+
+        def fail(frame):
+            raise InferenceFailure("private model input")
+
+        photo = cv2.imencode(".png", np.full((160, 240, 3), 155, np.uint8))[1].tobytes()
+        with patch.object(self.models, "vehicles", fail):
+            response = await self.client.post("/recognize", headers=self.headers, content=photo)
+        self.assertIn("error", events(response)[0])
+        self.assertNotIn("private", response.text)
+        retry = await self.client.post("/recognize", headers=self.headers, content=photo)
+        self.assertEqual(events(retry)[0]["plate"], "А123ВС 77")
 
     async def test_rejects_bad_files_and_recovers_for_empty_scene(self):
         response = await self.client.post("/recognize", headers=self.headers, content=b"#EXTM3U")
