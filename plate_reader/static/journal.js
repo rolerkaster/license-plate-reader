@@ -142,9 +142,17 @@ async function refresh() {
         if (focusButton) focusButton.dataset.area = JSON.stringify(camera.focus);
         const diagnostics = card.querySelector('.diagnostics');
         if (diagnostics) {
-          diagnostics.querySelector('.interruptions').textContent = camera.reconnects ? '· сбоев ' + camera.reconnects : '';
+          diagnostics.querySelector('.interruptions').textContent = camera.reconnects || '';
           diagnostics.querySelector('.input-rate').textContent = camera.input_fps.toFixed(1) + ' кадр/с';
+          const bandwidth = diagnostics.querySelector('.bandwidth');
+          bandwidth.hidden = !Number.isFinite(camera.input_mbps);
+          if (!bandwidth.hidden) bandwidth.querySelector('dd').textContent = camera.input_mbps.toFixed(2) + ' Мбит/с';
+          diagnostics.querySelector('.analysis-delay').textContent =
+            Number.isFinite(camera.analysis_ms) ? camera.analysis_ms.toFixed(1) + ' мс' : '—';
           diagnostics.querySelector('.last-failure').textContent = camera.last_failure || 'Сбоев не было';
+          const errors = diagnostics.querySelector('.analysis-errors');
+          errors.hidden = !camera.analysis_errors;
+          if (!errors.hidden) errors.querySelector('dd').textContent = camera.analysis_errors + ' · ' + camera.last_analysis_error;
         }
       }
       if (rows !== undefined && rows !== lastEntries && canRefreshEntries()) {

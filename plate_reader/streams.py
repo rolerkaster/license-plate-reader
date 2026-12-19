@@ -1,12 +1,11 @@
 import logging
 import ssl
 from collections import deque
-from collections.abc import Generator, Iterator
+from collections.abc import Generator, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from math import ceil
 from os import environ
-from sqlite3 import Error as DatabaseError
 from statistics import median
 from threading import Condition, Event, Thread
 from time import monotonic, time
@@ -184,10 +183,12 @@ class CameraWorker:
         self.last_frame_at = 0.0
         self.reconnects = 0
         self.last_failure = ""
-        self.received_at: deque[float] = deque(maxlen=600)
+        self.analysis_errors = 0
+        self.last_analysis_error = ""
+        self.received: deque[tuple[float, int]] = deque(maxlen=600)
         self.preview_at: deque[float] = deque(maxlen=600)
         self.overlay: Overlay | None = None
-        self.processed_at: deque[float] = deque(maxlen=2000)
+        self.processed: deque[tuple[float, float]] = deque(maxlen=200)
         self.delays: deque[float] = deque(maxlen=50)
         self.threads = [Thread(target=self.capture, daemon=True, name=f"capture-{camera.id}"),
                         Thread(target=self.recognize, daemon=True, name=f"recognition-{camera.id}")]
@@ -230,7 +231,7 @@ class CameraWorker:
                         if stable_since is None or received_tick - self.last_frame_at > STALE_AFTER:
                             stable_since = received_tick
                         self.latest = Frame(image, time(), received_tick, generation)
-                        self.received_at.append(received_tick)
+                        self.received.append((received_tick, len(captured.jpeg) if captured.jpeg else 0))
                         if received_tick >= next_preview:
                             labels = self.overlay.for_frame(received_tick, image) if self.overlay else ()
                             self._preview = Preview(image, labels, captured.jpeg)
@@ -249,9 +250,10 @@ class CameraWorker:
                     self.latest = None
                     self._preview = None
                     self.overlay = None
-                    self.received_at.clear()
+                    self.received.clear()
                     self.preview_at.clear()
-                    self.processed_at.clear()
+                    self.processed.clear()
+                    self.delays.clear()
                     self.state = "reconnecting"
                     if not self.stop_event.is_set():
                         self.reconnects += 1
@@ -292,10 +294,14 @@ class CameraWorker:
             try:
                 found = self.reader.process(frame.image, frame.received_tick, frame.received_at,
                                             time, self.journal.append)
-            except (DatabaseError, OSError, cv2.error, RuntimeError):
-                log.exception("Ошибка обработки кадра камеры %s", self.camera.id)
+            except Exception as error:  # noqa: BLE001 — isolate one frame, never log exception payloads
+                # This is the boundary of a long-lived worker. Some native model
+                # exceptions inherit directly from Exception and may include user data.
+                log.error("Ошибка обработки кадра камеры %s (%s)", self.camera.id, type(error).__name__)
                 with self.changed_frame:
                     if self.latest and self.latest.connection == frame.connection:
+                        self.analysis_errors += 1
+                        self.last_analysis_error = f"{datetime.now():%d.%m %H:%M:%S}"
                         self.problem = "Ошибка распознавания. Повторяем обработку."
                         self.changed_frame.notify_all()
                 self.stop_event.wait(1)
@@ -311,7 +317,7 @@ class CameraWorker:
                             self._preview = Preview(preview.frame, labels, preview.source_jpeg)
                     self.problem = ""
                     self.changed_frame.notify_all()
-                    self.processed_at.append(processed)
+                    self.processed.append((processed, processed - frame.received_tick))
                     if found:
                         self.delays.append(processed - frame.received_tick)
 
@@ -333,7 +339,7 @@ class CameraWorker:
     def status(self) -> dict:
         now = monotonic()
 
-        def rate(ticks: deque[float]) -> float:
+        def rate(ticks: Iterable[float]) -> float:
             recent = [tick for tick in ticks if tick >= now - 5]
             if len(recent) < 2:
                 return 0.0
@@ -347,16 +353,27 @@ class CameraWorker:
             state = "stalled" if self.state == "live" and now - self.last_frame_at > STALE_AFTER else self.state
             problem = "Нет свежего кадра. Ждём продолжения потока." if state == "stalled" else self.problem
             reconnects, last_failure = self.reconnects, self.last_failure
-            input_rate = rate(self.received_at)
-            preview_rate, analysis_rate = rate(self.preview_at), rate(self.processed_at)
+            analysis_errors, last_analysis_error = self.analysis_errors, self.last_analysis_error
+            received = [(tick, size) for tick, size in self.received if tick >= now - 5]
+            input_rate = rate(tick for tick, _ in received)
+            # Only MJPEG supplies original packet sizes. OpenCV exposes decoded RTSP pixels.
+            input_mbps = None
+            if len(received) >= 2 and received[-1][1]:
+                mean_bytes = sum(size for _, size in received) / len(received)
+                input_mbps = round(input_rate * mean_bytes * 8 / 1_000_000, 2)
+            processed = [(tick, delay) for tick, delay in self.processed if tick >= now - 5]
+            preview_rate, analysis_rate = rate(self.preview_at), rate(tick for tick, _ in processed)
+            analysis_ms = round(median(delay for _, delay in processed) * 1000, 2) if processed else None
             delay = median(self.delays) if self.delays else None
         labels = {"stalled": "Задержка видео", "live": "Поток доступен",
                   "connecting": "Подключение", "reconnecting": "Переподключение"}
         performance = (f"Видео {preview_rate:.1f} кадр/с · анализ {analysis_rate:.1f} кадр/с"
                        if state == "live" else "")
         if delay is not None and performance:
-            performance += f" · обработка кадра {delay * 1000:.0f} мс"
+            performance += f" · до записи {delay * 1000:.0f} мс"
         return {"id": self.camera.id, "name": self.camera.name, "state": state,
                 "input_fps": input_rate, "preview_fps": preview_rate, "analysis_fps": analysis_rate,
+                "input_mbps": input_mbps, "analysis_ms": analysis_ms,
                 "reconnects": reconnects, "last_failure": last_failure,
+                "analysis_errors": analysis_errors, "last_analysis_error": last_analysis_error,
                 "label": labels[state], "performance": problem or performance}

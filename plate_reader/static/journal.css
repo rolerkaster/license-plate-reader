@@ -59,7 +59,10 @@ button:disabled { opacity: .45; cursor: default; }
 .diagnostics { grid-column: 1 / -1; color: var(--muted); font-size: .85rem; }
 .diagnostics summary { cursor: pointer; padding: .3rem 0; width: fit-content; }
 .diagnostics summary:hover, .diagnostics[open] summary { color: var(--accent); }
-.interruptions { color: #a64b0b; }
+.interruptions:not(:empty) {
+  display: inline-block; font-size: .79rem; font-weight: 600; text-align: center;
+  min-width: 1.4em; padding-inline: .35em; border-radius: 1em; background: #fff0d6; color: #964003;
+}
 .diagnostics dl { border-top: 1px solid var(--line); padding-top: .65rem; margin: .25rem 0; gap: .45rem; }
 .diagnostics dt { font-size: inherit; }
 .diagnostics dd { color: #192339; max-width: 62%; }

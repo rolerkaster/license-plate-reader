@@ -50,6 +50,51 @@ class StreamTest(unittest.TestCase):
 
 
 class LiveTest(unittest.IsolatedAsyncioTestCase):
+    def test_bad_inference_does_not_stop_later_readings_or_reopen_the_camera(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        camera = Camera("a", "Въезд", 1)
+        settings = Settings((camera,), stream_url="http://example.test/stream", confirmation_frames=1)
+        stop, failed, saved = Event(), Event(), Event()
+
+        class BadFirstFrame(Car):
+            def vehicles(self, frame):
+                if not failed.is_set():
+                    failed.set()
+                    raise ValueError("private contents of a model error")
+                return super().vehicles(frame)
+
+        class Frames(httpx.SyncByteStream):
+            def __iter__(self):
+                jpeg = cv2.imencode(".jpg", np.full((160, 240, 3), 100, np.uint8))[1].tobytes()
+                yield jpeg
+                failed.wait(1)
+                while not stop.wait(.06):
+                    yield jpeg
+
+        class RecordingJournal(Journal):
+            def append(self, record):
+                super().append(record)
+                saved.set()
+
+        journal = RecordingJournal(folder / "journal.sqlite3")
+        worker = CameraWorker(camera, settings, BadFirstFrame(), journal)
+        with (
+            patch("httpx.HTTPTransport.handle_request", return_value=httpx.Response(200, stream=Frames())),
+            self.assertLogs("plate_reader.streams", level="ERROR") as messages,
+        ):
+            worker.start()
+            try:
+                self.assertTrue(saved.wait(3))
+                self.assertEqual(worker.status()["reconnects"], 0)
+                self.assertEqual(worker.status()["analysis_errors"], 1)
+                self.assertTrue(worker.status()["last_analysis_error"])
+                self.assertNotIn("private", str(worker.status()))
+            finally:
+                worker.stop()
+                stop.set()
+                worker.join()
+        self.assertNotIn("private", str(messages.output))
+
     def test_slow_preview_does_not_show_a_vehicle_from_a_future_analysis(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
         camera = Camera("a", "Въезд", 1)
@@ -120,6 +165,10 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         for rate in ("input_fps", "preview_fps"):
             self.assertGreater(statuses[0][rate], 19)
             self.assertLess(statuses[1][rate], 1)
+        expected_mbps = len(jpeg) * 8 / .051 / 1_000_000
+        self.assertAlmostEqual(statuses[0]["input_mbps"], expected_mbps, delta=.01)
+        self.assertLess(statuses[1]["input_mbps"], expected_mbps / 10)
+        self.assertIsNone(worker.status()["input_mbps"])
 
     def test_backoff_requires_continuous_frames_to_reset(self):
         folder = Path(self.enterContext(TemporaryDirectory()))
@@ -253,6 +302,8 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         status = await wait_for("/camera-status", "HTTP 503")
         self.assertNotIn("private", status.text)
         self.assertEqual([c["state"] for c in status.json()], ["reconnecting", "live"])
+        self.assertIsNone(status.json()[0]["analysis_ms"])
+        self.assertGreater(status.json()[1]["analysis_ms"], 0)
         self.assertEqual((await client.get(first)).status_code, 204)
         self.assertEqual((await client.get(second)).status_code, 200)
         outage.clear()
