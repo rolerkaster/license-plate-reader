@@ -1,7 +1,7 @@
 import json
 import secrets
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -103,6 +103,33 @@ class PreviewSource(Protocol):
     def wait_preview(self, previous: str | None) -> Preview | None: ...
 
 
+@asynccontextmanager
+async def uploaded_media(request: Request) -> AsyncIterator[Path | bytearray]:
+    """Keep photos and frozen camera frames in RAM. Only video needs a seekable file."""
+    stream = request.stream()
+    data = bytearray()
+    async for chunk in stream:
+        data.extend(chunk)
+        if len(data) >= 16:
+            break
+    kind = media_type(data)
+    if kind == "photo":
+        async for chunk in stream:
+            data.extend(chunk)
+        yield data
+        return
+    if kind != "video":
+        raise HTTPException(415, "Неизвестный формат файла.")
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "upload"
+        with path.open("wb") as target:
+            await run_in_threadpool(target.write, data)
+            data.clear()
+            async for chunk in stream:
+                await run_in_threadpool(target.write, chunk)
+        yield path
+
+
 def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]], *,
                previews: Mapping[str, PreviewSource] | None = None, playing: Event | None = None,
                focus: CameraFocus | None = None,
@@ -152,15 +179,8 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         if not upload_lock.acquire(blocking=False):
             raise HTTPException(409, "Уже идёт проверка файла.")
         try:
-            with TemporaryDirectory() as directory:
-                path = Path(directory) / "upload"
-                with path.open("wb") as target:
-                    async for chunk in request.stream():
-                        await run_in_threadpool(target.write, chunk)
-                kind = media_type(path)
-                if not kind:
-                    raise HTTPException(415, "Неизвестный формат файла.")
-                with closing(scan(path, kind, models, settings)) as results:
+            async with uploaded_media(request) as source:
+                with closing(scan(source, models, settings)) as results:
                     yield results
         finally:
             upload_lock.release()

@@ -2,7 +2,12 @@
   <img hidden draggable="false" alt="{{ camera.name }} · распознавание госномеров" data-src="{{ url_for('frame').include_query_params(camera=camera.id) }}">
   <span class="feed-message">Ожидание кадра</span>
   <canvas class="markers" aria-hidden="true"></canvas>
-  <span class="frozen" hidden>Стоп-кадр</span>
+  <div class="freeze-bar" hidden>
+    <span class="frozen">Стоп-кадр<time></time></span>
+    {% if can_upload %}
+    <button type="button" class="scan-frame">Проверить кадр</button>
+    {% endif %}
+  </div>
   <div class="feed-bar" role="group" aria-label="Просмотр · {{ camera.name }}">
     <select class="quality" aria-label="Качество видео">
       <option value="auto">Авто</option>

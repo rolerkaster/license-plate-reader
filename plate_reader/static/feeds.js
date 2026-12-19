@@ -7,6 +7,7 @@ function viewport(feed, onQualityChange) {
   const zoomIn = feed.querySelector('.zoom-in');
   const zoomOut = feed.querySelector('.zoom-out');
   const reset = feed.querySelector('.zoom-reset');
+  const check = feed.querySelector('.scan-frame');
   let width = 0, height = 0, objects = [];
   let zoom = 1, x = 0, y = 0, drag;
 
@@ -58,6 +59,7 @@ function viewport(feed, onQualityChange) {
     zoomOut.disabled = zoom === 1;
     zoomIn.disabled = zoom === 8;
     reset.textContent = zoom + '×';
+    if (check) check.textContent = zoom === 1 ? 'Проверить кадр' : 'Проверить фрагмент';
     feed.classList.toggle('pannable', zoom > 1);
     draw();
     onQualityChange();
@@ -89,6 +91,21 @@ function viewport(feed, onQualityChange) {
   new ResizeObserver(draw).observe(feed);
   return {
     zoomed: () => zoom > 1,
+    async capture(blob) {
+      if (zoom === 1) return blob;
+      // Take pixels from the decoded image. Exclude letterboxing, overlays and controls.
+      const w = feed.clientWidth, h = feed.clientHeight;
+      const scale = Math.min(w / img.naturalWidth, h / img.naturalHeight) * zoom;
+      const left = (w - img.naturalWidth * scale) / 2 + x;
+      const top = (h - img.naturalHeight * scale) / 2 + y;
+      const sx = Math.max(0, Math.round(-left / scale));
+      const sy = Math.max(0, Math.round(-top / scale));
+      const crop = document.createElement('canvas');
+      crop.width = Math.min(img.naturalWidth, Math.round((w - left) / scale)) - sx;
+      crop.height = Math.min(img.naturalHeight, Math.round((h - top) / scale)) - sy;
+      crop.getContext('2d').drawImage(img, sx, sy, crop.width, crop.height, 0, 0, crop.width, crop.height);
+      return new Promise(resolve => crop.toBlob(resolve, 'image/png'));
+    },
     show(size, vehicles) {
       [width, height] = size;
       objects = vehicles;
@@ -105,14 +122,15 @@ function showFrames(feed) {
   const message = feed.querySelector('.feed-message');
   const quality = feed.querySelector('.quality');
   const freeze = feed.querySelector('.freeze');
-  const badge = feed.querySelector('.frozen');
+  const badge = feed.querySelector('.freeze-bar');
+  const check = feed.querySelector('.scan-frame');
   const expand = feed.querySelector('.expand');
   const rate = card.querySelector('.browser-rate');
   const sourceSize = card.querySelector('.source-size');
   const browserSize = card.querySelector('.browser-size');
   const view = viewport(feed, refreshQuality);
   const preference = 'quality:' + card.dataset.camera;
-  let tag, loadedQuality, pending = false, timer, frozen = false;
+  let tag, loadedQuality, frameBlob, pending = false, timer, frozen = false;
   let frames = 0;
   let started = performance.now();
 
@@ -151,13 +169,32 @@ function showFrames(feed) {
     freeze.title = frozen ? 'Возобновить просмотр' : 'Остановить просмотр';
     freeze.setAttribute('aria-label', freeze.title);
     quality.disabled = frozen;
-    badge.textContent = 'Стоп-кадр · ' + new Date().toLocaleTimeString('ru');
+    badge.querySelector('time').textContent = ' · ' + new Date().toLocaleTimeString('ru');
     badge.hidden = !frozen;
     if (!frozen) tag = null;
     requestFrame();
   };
 
+  if (check) check.onclick = async () => {
+    if (!frozen || !frameBlob) return;
+    check.disabled = true;
+    try {
+      const capture = await view.capture(frameBlob);
+      if (!capture) throw new Error();
+      if (!frozen) return;
+      if (document.fullscreenElement) await document.exitFullscreen();
+      const name = card.querySelector('h2').textContent + ' · стоп-кадр';
+      const extension = capture.type === 'image/png' ? '.png' : '.jpg';
+      await scanFile(new File([capture], name + extension, {type: capture.type}));
+    } catch {
+      check.textContent = 'Повторить проверку';
+    } finally {
+      check.disabled = false;
+    }
+  };
+
   function clear(text) {
+    frameBlob = null;
     img.hidden = true;
     tag = null;
     message.textContent = text;
@@ -184,6 +221,7 @@ function showFrames(feed) {
     try {
       img.src = objectURL;
       await img.decode();
+      frameBlob = blob;
       img.hidden = false;
       freeze.disabled = false;
       loadedQuality = mode;

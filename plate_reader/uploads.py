@@ -22,9 +22,7 @@ MAX_CROP_WIDTH = 1280
 SAME_PLATE_OVERLAP = 0.4
 
 
-def media_type(path: Path) -> str | None:
-    with path.open("rb") as source:
-        header = source.read(16)
+def media_type(header: bytes | bytearray) -> str | None:
     if header.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"BM")):
         return "photo"
     if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
@@ -39,11 +37,11 @@ def message(**fields) -> str:
     return json.dumps(fields, ensure_ascii=False) + "\n"
 
 
-def samples(path: Path, kind: str, settings: Settings) -> Generator[tuple[float | None, np.ndarray]]:
-    if kind == "video":
-        yield from video_frames(path, settings.analysis_fps)
+def samples(source: Path | bytearray, settings: Settings) -> Generator[tuple[float | None, np.ndarray]]:
+    if isinstance(source, Path):
+        yield from video_frames(source, settings.analysis_fps)
     else:
-        image = cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+        image = cv2.imdecode(np.frombuffer(source, dtype=np.uint8), cv2.IMREAD_COLOR)
         if image is None:
             raise OSError
         yield None, image
@@ -84,12 +82,12 @@ class VideoCandidate:
     box: Box
 
 
-def scan(path: Path, kind: str, models: RecognitionBackend, settings: Settings) -> Generator[str]:
+def scan(source: Path | bytearray, models: RecognitionBackend, settings: Settings) -> Generator[str]:
     confirmed = set()
     candidates: dict[str, VideoCandidate] = {}
     frames = 0
     try:
-        for seconds, image in samples(path, kind, settings):
+        for seconds, image in samples(source, settings):
             frames += 1
             readings = frame_readings(image, models, settings.ocr_confidence)
             if seconds is not None:

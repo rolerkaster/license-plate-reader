@@ -3,6 +3,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cv2
 import httpx
@@ -129,6 +130,19 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(crop.shape, (40, 180, 3))
         self.assertEqual(done["frames"], 1)
         self.assertIn("Записей пока нет.", (await self.client.get("/entries")).text)
+
+    async def test_frozen_frame_can_be_read_without_writing_a_temporary_file(self):
+        image = np.full((160, 240, 3), 155, np.uint8)
+        photo = cv2.imencode(".jpg", image)[1].tobytes()
+
+        async def chunks():
+            yield photo[:1]
+            yield photo[1:4]
+            yield photo[4:]
+
+        with patch("tempfile.tempdir", str(self.folder / "nonexistent")):
+            response = await self.client.post("/recognize", headers=self.headers, content=chunks())
+        self.assertEqual(events(response)[0]["plate"], "А123ВС 77")
 
     async def test_large_photo_preserves_detail_for_manual_review(self):
         image = np.full((300, 1120, 3), 225, np.uint8)

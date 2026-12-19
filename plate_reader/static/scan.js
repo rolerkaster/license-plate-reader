@@ -83,9 +83,17 @@ function addReading(result) {
   readings.append(row);
 }
 
+function markScanBusy(busy) {
+  for (const button of document.querySelectorAll('.scan-frame')) {
+    button.disabled = busy;
+    button.title = busy ? 'Уже идёт проверка файла' : 'Распознать видимую часть кадра без записи в журнал';
+  }
+}
+
 function resetScan() {
   currentScan?.abort();
   currentScan = null;
+  markScanBusy(false);
   movie.pause();
   movie.removeAttribute('src');
   movie.load();
@@ -131,6 +139,7 @@ async function scanFile(file) {
   clearFile.textContent = 'Отменить';
   const controller = new AbortController();
   currentScan = controller;
+  markScanBusy(true);
   try {
     if (file.size > maxBytes) throw new Error(tooLarge);
     if (!file.size) throw new Error('Файл пуст.');
@@ -178,6 +187,7 @@ async function scanFile(file) {
     if (controller === currentScan) {
       clearFile.textContent = 'Другой файл';
       currentScan = null;
+      markScanBusy(false);
     }
   }
 }
