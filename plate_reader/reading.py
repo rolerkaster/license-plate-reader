@@ -275,6 +275,22 @@ def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
     crops = plate_crops(frame, box)
     height, width = crops[0].shape[:2]
 
+    def verify_region(fast_read: PlateReading) -> PlateReading | None:
+        # CCT can repeat a truncated region even on a large, sharp sign.
+        # Check the original pixels before accepting a fast or rectified vote.
+        if not rectify or width < SMALL_PLATE_WIDTH:
+            return fast_read
+        other = confident_reading(specialist.predict(crops[0]), box, threshold)
+        if not other or other.text == fast_read.text or len(other.text) < len(fast_read.text):
+            return fast_read
+        if not other.text.startswith(fast_read.text) or crops[0].shape == crops[1].shape:
+            return None
+        # Only a missing final digit can be recovered. Never splice characters.
+        retry = confident_reading(specialist.predict(crops[1]), box, threshold)
+        if not retry or retry.text != other.text or evidence.disputes(other):
+            return None
+        return min(other, retry, key=lambda result: result.score)
+
     def sufficient(reading: PlateReading) -> bool:
         # A small region can lose a digit on every crop seen by the same model.
         if width < CROSS_CHECK_WIDTH:
@@ -286,14 +302,14 @@ def read_hybrid(frame: np.ndarray, box: Box, fast: BaseOCR, specialist: BaseOCR,
     if width >= 2.1 * height:
         reading = consensus(crops, fast, evidence, enhance=True)
         if reading and sufficient(reading):
-            return reading
+            return verify_region(reading)
     if aligned is not None:
         corrected = (aligned,
                      cv2.copyMakeBorder(aligned, 2, 2, 2, 2, cv2.BORDER_REPLICATE),
                      cv2.copyMakeBorder(aligned, 8, 8, 4, 4, cv2.BORDER_REPLICATE))
         reading = consensus(corrected, fast, evidence, enhance=False)
         if reading and sufficient(reading):
-            return reading
+            return verify_region(reading)
     if width < CROSS_CHECK_WIDTH:
         views = [aligned[7:-7, 7:-7]] if aligned is not None else []
         if width >= 2.1 * height:

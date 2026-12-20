@@ -142,6 +142,19 @@ class PlateReadingTest(unittest.TestCase):
         fast = CropOCR({(40, 200): self.clear, (52, 200): self.clear})
         self.assertIsNone(read_plate(self.frame, self.box, CropOCR({}), 0.99, fast_ocr=fast))
 
+    def test_large_sign_rechecks_a_truncated_or_conflicting_fast_region(self):
+        fast = CropOCR({(40, 200): self.short, (52, 200): self.short})
+        longer = OcrResult("A123BC196", .99)
+        for retry, expected in ((longer, PlateReading("А123ВС196", self.box, .99)),
+                                (None, None), (self.short, None), (OcrResult("A123BC197", .99), None)):
+            specialist = CropOCR({(40, 200): longer, (52, 200): retry})
+            self.assertEqual(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=fast),
+                             expected)
+        fast = CropOCR({(40, 200): self.clear, (52, 200): self.clear})
+        conflict = OcrResult("A123BC496", .99)
+        specialist = CropOCR({(40, 200): conflict, (52, 200): conflict})
+        self.assertIsNone(read_plate(self.frame, self.box, specialist, .75, rectify=True, fast_ocr=fast))
+
     def test_repeated_disagreement_about_the_region_blocks_a_single_specialist_answer(self):
         plausible = OcrResult("X519HY196", [0.99] * 6 + [0.84, 0.86, 0.99])
         fast = CropOCR({(40, 200): plausible, (52, 200): plausible})
