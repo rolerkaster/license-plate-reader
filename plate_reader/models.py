@@ -20,7 +20,11 @@ from .tracking import overlap
 __all__ = ["DEVICES", "OCR_MODELS", "Box", "PlateReading", "RecognitionModels", "confident_reading",
            "download_model", "read_plate"]
 
-YOLOX_URL = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
+YOLOX_RELEASE = "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0"
+YOLOX_SHA256 = {
+    "nano": "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d",
+    "s": "c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063",
+}
 VEHICLE_CLASSES = [2, 5, 7]  # COCO car, bus, truck
 VEHICLE_CONFIDENCE = .30
 VEHICLE_RETRY_CONFIDENCE = .25
@@ -112,8 +116,8 @@ class RecognitionModels:
         options.intra_op_num_threads = settings.inference_threads
         options.inter_op_num_threads = 1
         options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        model_path = model_dir / "yolox_nano.onnx"
-        download_model(model_path, YOLOX_URL)
+        model_path = model_dir / f"yolox_{settings.vehicle_model}.onnx"
+        download_model(model_path, f"{YOLOX_RELEASE}/{model_path.name}", YOLOX_SHA256[settings.vehicle_model])
         self.vehicle_detector = ort.InferenceSession(str(model_path), options, providers=providers)
         self.device = "cuda" if CUDA in self.vehicle_detector.get_providers() else "cpu"
         if self.device == "cpu" and providers != [CPU]:
@@ -121,7 +125,9 @@ class RecognitionModels:
                 raise ValueError("Не удалось запустить CUDA. Проверьте драйвер NVIDIA и библиотеки CUDA и cuDNN.")
             log.warning("Не удалось запустить CUDA, распознавание продолжится на CPU")
             providers = [CPU]
-        self.vehicle_input = self.vehicle_detector.get_inputs()[0].name
+        vehicle_input = self.vehicle_detector.get_inputs()[0]
+        self.vehicle_input = vehicle_input.name
+        self.side = vehicle_input.shape[-1]
         ocr = None
         if ocr_model in ("lddl-ru", "hybrid"):
             path = model_dir / "ocr_plates.onnx"
@@ -143,10 +149,10 @@ class RecognitionModels:
         )
         self.min_confidence = max(settings.ocr_confidence, HYBRID_CONFIDENCE if self.fast_ocr else 0)
         self.grid = np.concatenate([
-            np.stack(np.meshgrid(np.arange(416 // stride), np.arange(416 // stride)), axis=-1)
+            np.stack(np.meshgrid(np.arange(self.side // stride), np.arange(self.side // stride)), axis=-1)
             .reshape(-1, 2) for stride in (8, 16, 32)
         ])
-        self.strides = np.repeat((8, 16, 32), [(416 // s) ** 2 for s in (8, 16, 32)])[:, None]
+        self.strides = np.repeat((8, 16, 32), [(self.side // s) ** 2 for s in (8, 16, 32)])[:, None]
 
     def warm_up(self) -> None:
         # No camera input, passage tracking or persistence during this check.
@@ -160,7 +166,7 @@ class RecognitionModels:
 
     def vehicles(self, frame: np.ndarray) -> list[Box]:
         height, width = frame.shape[:2]
-        scale = 416 / max(height, width)
+        scale = self.side / max(height, width)
         resized = cv2.resize(frame, (max(1, int(width * scale)), max(1, int(height * scale))))
         candidates = self._vehicle_candidates(resized, width, height, scale)
         strong = [box for box, score in candidates if score >= VEHICLE_CONFIDENCE]
@@ -183,7 +189,7 @@ class RecognitionModels:
 
     def _vehicle_candidates(self, resized: np.ndarray, width: int, height: int,
                             scale: float) -> list[tuple[Box, float]]:
-        padded = np.full((416, 416, 3), 114, dtype=np.uint8)
+        padded = np.full((self.side, self.side, 3), 114, dtype=np.uint8)
         padded[:resized.shape[0], :resized.shape[1]] = resized
         image = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32)
         output = self.vehicle_detector.run(None, {self.vehicle_input: image})[0][0]

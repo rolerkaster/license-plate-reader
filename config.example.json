@@ -11,6 +11,7 @@
   ],
   "preview_fps": 20,
   "stream_timeout_seconds": 15,
+  "vehicle_model": "s",
   "analysis_fps": 6,
   "inference_threads": 2,
   "ocr_confidence": 0.75,

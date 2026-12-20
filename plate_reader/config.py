@@ -26,8 +26,11 @@ class Settings:
     preview_fps: int = 20
     stream_timeout_seconds: int = 15
     max_fps: int | None = None
+    vehicle_model: str = "nano"
 
     def __post_init__(self):
+        if self.vehicle_model not in ("nano", "s"):
+            raise ValueError("Для vehicle_model выберите nano или s.")
         if self.max_fps is not None and (type(self.max_fps) is not int or not 1 <= self.max_fps <= 30):
             raise ValueError("zoneminder.max_fps должен быть целым числом от 1 до 30.")
         if type(self.stream_timeout_seconds) is not int or not 6 <= self.stream_timeout_seconds <= 60:

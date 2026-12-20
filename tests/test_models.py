@@ -21,10 +21,29 @@ class DeviceTest(unittest.TestCase):
 
 
 class VehicleDetectionTest(unittest.TestCase):
+    def test_vehicle_model_selects_input_size_and_decodes_in_original_coordinates(self):
+        with self.assertRaises(ValueError):
+            Settings((), vehicle_model="../other")
+        for name, side in (("nano", 416), ("s", 640)):
+            with self.subTest(name=name), patch("plate_reader.models.download_model") as download, \
+                    patch("plate_reader.models.ort.InferenceSession") as session, patch("plate_reader.models.ALPR"):
+                detector = session.return_value
+                detector.get_inputs.return_value = [Mock(shape=[1, 3, side, side])]
+                model = RecognitionModels(Path("models"), Settings((), vehicle_model=name), device="cpu")
+                self.assertEqual(download.call_args.args[0].name, f"yolox_{name}.onnx")
+                raw = np.zeros((1, sum((side // s) ** 2 for s in (8, 16, 32)), 85))
+                raw[0, 0, :5] = [10, 10, np.log(8), np.log(8), .95]
+                raw[0, 0, 7] = .95
+                detector.run.return_value = [raw]
+                boxes = model.vehicles(np.zeros((side, 2 * side, 3), np.uint8))
+                np.testing.assert_allclose(boxes, [(96, 96, 224, 224)], atol=1)
+                self.assertEqual(next(iter(detector.run.call_args.args[1].values())).shape, (1, 3, side, side))
+
     def test_marginal_closeup_needs_a_matching_strong_detection_in_the_mirror_view(self):
         frame = np.zeros((300, 416, 3), np.uint8)
         frame[:, 0] = 255
         models = RecognitionModels.__new__(RecognitionModels)
+        models.side = 416
         models.vehicle_input = "input"
         models.grid = np.zeros((1, 2))
         models.strides = np.ones((1, 1))

@@ -26,7 +26,7 @@ log = logging.getLogger("plate_reader")
 def load_models(args: argparse.Namespace, settings: Settings) -> RecognitionModels:
     models = RecognitionModels.ready(args.model_dir, settings, ocr_model=args.ocr, rectify=args.rectify,
                                      device=args.device)
-    log.info("Распознавание · %s · %s", models.device.upper(), args.ocr)
+    log.info("Распознавание · %s · %s · YOLOX-%s", models.device.upper(), args.ocr, settings.vehicle_model)
     return models
 
 
@@ -101,7 +101,7 @@ def assess_file(args: argparse.Namespace) -> None:
     focus = CameraFocus(args.data_dir / "camera-focus.json")
     report = assess(args.video, expected, Camera(args.camera, args.camera), args.lighting, models, settings,
                     focus=focus)
-    report["recognition_settings"].update(ocr_model=args.ocr, rectify=args.rectify,
+    report["recognition_settings"].update(ocr_model=args.ocr, vehicle_model=settings.vehicle_model, rectify=args.rectify,
                                           effective_confidence=models.min_confidence, device=models.device)
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
