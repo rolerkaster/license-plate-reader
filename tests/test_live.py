@@ -30,6 +30,39 @@ class Car:
 
 
 class StreamTest(unittest.TestCase):
+    def test_unchanged_vehicle_without_readable_plate_keeps_its_yellow_box_between_frames(self):
+        camera = Camera("a", "Въезд", 1)
+        models = Mock(vehicles=Mock(return_value=[(10, 30, 230, 150)]), readings=Mock(return_value=[]))
+        reader = PassageReader(camera, models, Settings((camera,)))
+        image = np.random.default_rng(42).integers(0, 255, (160, 240, 3), dtype=np.uint8)
+        reader.process(image, 0, 0, lambda: 0, self.fail)
+        overlay = Overlay.capture(0, image, reader)
+        self.assertEqual(overlay.for_frame(.7, image), (((10, 30, 230, 150), ""),))
+        self.assertEqual(overlay.for_frame(.7, np.roll(image, 40, axis=1)), ())
+        self.assertEqual(overlay.for_frame(2, image), ())
+
+    def test_busy_journal_retries_the_original_confirmation_without_a_new_frame(self):
+        from sqlite3 import OperationalError
+
+        camera = Camera("a", "Въезд", 1)
+        journal = Mock()
+        journal.append.side_effect = [OperationalError("busy"), None]
+        worker = CameraWorker(camera, Settings((camera,)), Car(), journal)
+        image = np.zeros((160, 240, 3), np.uint8)
+        samples = iter([Frame(image, tick, tick, 1) for tick in (1, 1.5)])
+
+        def advance(*args):
+            worker.latest = next(samples, None)
+            if worker.latest is None:
+                worker.stop()
+            return worker.latest
+
+        with patch.object(worker, "wait_for_frame", side_effect=advance):
+            worker.recognize()
+        first, second = journal.append.call_args_list
+        self.assertIs(first.args[0], second.args[0])
+        self.assertEqual(worker.analysis_errors, 0)
+
     def test_stationary_number_remains_visible_at_vpn_rates_only_while_its_pixels_match(self):
         camera = Camera("a", "Въезд", 1)
         reader = PassageReader(camera, Car(), Settings((camera,), max_fps=2))
@@ -467,6 +500,8 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         status = await wait_for("/camera-status", "HTTP 503")
         self.assertNotIn("private", status.text)
         self.assertEqual([c["state"] for c in status.json()], ["reconnecting", "live"])
+        self.assertIsNone(status.json()[0]["detections"])
+        self.assertEqual(status.json()[1]["detections"], {"total": 1, "confirmed": 1})
         self.assertIsNone(status.json()[0]["analysis_ms"])
         self.assertGreater(status.json()[1]["analysis_ms"], 0)
         self.assertEqual((await client.get(first)).status_code, 204)

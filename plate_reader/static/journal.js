@@ -151,6 +151,8 @@ async function refresh() {
           if (!bandwidth.hidden) bandwidth.querySelector('dd').textContent = camera.input_mbps.toFixed(2) + ' Мбит/с';
           diagnostics.querySelector('.analysis-delay').textContent =
             Number.isFinite(camera.analysis_ms) ? camera.analysis_ms.toFixed(1) + ' мс' : '—';
+          diagnostics.querySelector('.detected-count').textContent = camera.detections?.total ?? '—';
+          diagnostics.querySelector('.confirmed-count').textContent = camera.detections?.confirmed ?? '—';
           diagnostics.querySelector('.last-failure').textContent = camera.last_failure || 'Сбоев не было';
           const errors = diagnostics.querySelector('.analysis-errors');
           errors.hidden = !camera.analysis_errors;

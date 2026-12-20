@@ -1,4 +1,5 @@
 import logging
+import sqlite3
 import ssl
 from collections import deque
 from collections.abc import Generator, Iterable, Iterator
@@ -20,7 +21,7 @@ from .focus import CameraFocus
 from .journal import Journal
 from .models import RecognitionModels
 from .preview import Annotations, Preview
-from .tracking import PassageReader, PlatePatch
+from .tracking import PassageReader, PlatePatch, Recognition
 
 log = logging.getLogger(__name__)
 JPEG_START = b"\xff\xd8"
@@ -157,8 +158,13 @@ class Overlay:
 
     @classmethod
     def capture(cls, tick: float, image: np.ndarray, reader: PassageReader) -> "Overlay":
-        return cls(tick, image.shape, Preview.annotations(reader),
-                   tuple(track.confirmed_patch for track in reader.visible))
+        # A stationary vehicle can be visible long before its plate is legible.
+        # Never use the body alone to carry a confirmed text to a later frame.
+        patches = tuple(
+            track.confirmed_patch if track.candidate else PlatePatch(track.box, PlatePatch.sample(image, track.box))
+            for track in reader.visible
+        )
+        return cls(tick, image.shape, Preview.annotations(reader), patches)
 
     def for_frame(self, tick: float, image: np.ndarray) -> Annotations:
         age = tick - self.tick
@@ -167,7 +173,7 @@ class Overlay:
         if age <= MAX_OVERLAY_AGE:
             return self.vehicles
         return tuple(item for item, patch in zip(self.vehicles, self.patches, strict=True)
-                     if item[1] and patch and patch.matches(image))
+                     if patch and patch.matches(image))
 
 
 def stream_error(error: Exception) -> str:
@@ -310,6 +316,16 @@ class CameraWorker:
         with self.changed_frame:
             return self.latest if self.changed_frame.wait_for(ready, timeout=1) else None
 
+    def save_confirmation(self, item: Recognition) -> None:
+        # Retry the same snapshot and timestamp even if the car has already left.
+        for attempt in range(3):
+            try:
+                self.journal.append(item)
+                return
+            except sqlite3.OperationalError:
+                if attempt == 2 or self.stop_event.wait(.25 * (attempt + 1)):
+                    raise
+
     def recognize(self) -> None:
         last_tick, next_tick, connection = 0.0, 0.0, 0
         interval = 1 / self.settings.analysis_fps
@@ -325,7 +341,7 @@ class CameraWorker:
             next_tick = max(next_tick + interval, last_tick + interval * 0.5)
             try:
                 found = self.reader.process(frame.image, frame.received_tick, frame.received_at,
-                                            time, self.journal.append, connection=connection)
+                                            time, self.save_confirmation, connection=connection)
             except Exception as error:  # noqa: BLE001 — isolate one frame, never log exception payloads
                 # This is the boundary of a long-lived worker. Some native model
                 # exceptions inherit directly from Exception and may include user data.
@@ -334,7 +350,11 @@ class CameraWorker:
                     if self.latest and self.latest.connection == frame.connection:
                         self.analysis_errors += 1
                         self.last_analysis_error = f"{datetime.now():%d.%m %H:%M:%S}"
-                        self.problem = "Ошибка распознавания. Повторяем обработку."
+                        if isinstance(error, sqlite3.Error):
+                            self.problem = "Не удалось сохранить запись. Проверьте журнал и свободное место."
+                            self.last_analysis_error += " · ошибка записи в журнал"
+                        else:
+                            self.problem = "Ошибка распознавания. Повторяем обработку."
                         self.changed_frame.notify_all()
                 self.stop_event.wait(1)
                 continue
@@ -397,6 +417,10 @@ class CameraWorker:
             preview_rate, analysis_rate = rate(self.preview_at), rate(tick for tick, _ in processed)
             analysis_ms = round(median(delay for _, delay in processed) * 1000, 2) if processed else None
             delay = median(self.delays) if self.delays else None
+            detections = None
+            if state == "live" and self.overlay and now - self.overlay.tick <= STALE_AFTER:
+                vehicles = self.overlay.vehicles
+                detections = {"total": len(vehicles), "confirmed": sum(bool(text) for _, text in vehicles)}
         labels = {"stalled": "Задержка видео", "live": "Поток доступен",
                   "connecting": "Подключение", "reconnecting": "Переподключение"}
         performance = (f"Видео {preview_rate:.1f} кадр/с · анализ {analysis_rate:.1f} кадр/с"
@@ -404,6 +428,7 @@ class CameraWorker:
         if delay is not None and performance:
             performance += f" · до записи {delay * 1000:.0f} мс"
         return {"id": self.camera.id, "name": self.camera.name, "state": state,
+                "detections": detections,
                 "input_fps": input_rate, "preview_fps": preview_rate, "analysis_fps": analysis_rate,
                 "input_mbps": input_mbps, "analysis_ms": analysis_ms, "requested_fps": self.requested_fps,
                 "reconnects": reconnects, "last_failure": last_failure,

@@ -209,9 +209,11 @@ class PassageTracker:
                     if track.plate_only == (box in isolated):
                         continue
                     reading = read_plate(box)
+                    # Compare both plate positions to the larger vehicle outline.
+                    sign, car = (track.box, box) if track.plate_only else (box, track.box)
                     scores[i, j] = float(bool(reading and track.candidate
                                               and reading.text == track.candidate.text
-                                              and plate_center_in_box(reading, track.box)))
+                                              and center_inside(sign, car)))
             previous, current = linear_sum_assignment(scores, maximize=True)
             for track_index, box_index in zip(previous, current):
                 if scores[track_index, box_index] > 0:
@@ -260,10 +262,14 @@ class PassageTracker:
                     column[index] = 0
 
 
-def plate_center_in_box(reading: PlateReading, box: Box) -> bool:
-    x, y = center(reading.box)
+def center_inside(inner: Box, box: Box) -> bool:
+    x, y = center(inner)
     left, top, right, bottom = box
     return left <= x < right and top <= y < bottom
+
+
+def plate_center_in_box(reading: PlateReading, box: Box) -> bool:
+    return center_inside(reading.box, box)
 
 
 class PassageReader:
@@ -358,25 +364,47 @@ class PassageReader:
                 return None
             return max(matching, key=lambda match: match.score)
 
+        # Slow inference can skip frames even though capture never stopped.
+        # Only carry a recent vote to a uniquely matching stationary box.
+        slow = (connection is not None and connection == self.connection
+                and self.previous_size == (width, height) and self.previous_time is not None
+                and self.settings.occlusion_seconds < frame_time - self.previous_time <= 2)
+        pending = [t for t in self.visible if t.candidate and not t.recorded] if slow else []
         before_gap = self._resume(frame_time, (width, height), connection)
         self.visible = self.tracker.update([*boxes, *isolated], frame_time, appeared_at, width, height,
                                            read_plate, set(isolated))
         saved = 0
         for track in self.visible:
             if track.recorded:
-                if not track.plate_only or not track.candidate or isolated[track.box].text == track.candidate.text:
+                if not track.plate_only and track.confirmed_patch and track.confirmed_patch.matches(frame):
+                    continue
+                current = read_plate(track.box)
+                if not current or not track.candidate:
+                    # Keep the journal identity through an occlusion, but never
+                    # put the old label on a different, unreadable car.
+                    track.confirmed_patch = None
+                    continue
+                if current.text == track.candidate.text:
+                    track.confirmed_patch = PlatePatch(current.box, PlatePatch.sample(frame, current.box))
                     continue
                 # Another sign can occupy the same pixels between sparse frames.
                 # Hide the old label but avoid a duplicate after a single misread.
                 track.prior_confirmation = ConfirmedPosition(track.box, track.candidate.text, frame_time)
                 track.recorded = False
                 track.confirmed_patch = None
+                track.appeared_at = None if track.plate_only else appeared_at
             matches = [item for item in before_gap if overlap(item.box, track.box) >= STATIONARY_OVERLAP]
             if len(matches) == 1:
                 track.prior_confirmation = matches[0]
             reading = read_plate(track.box)
             if reading is None:
                 continue
+            if pending:
+                same = [t for t in pending if overlap(t.box, track.box) >= STATIONARY_OVERLAP
+                        and t.candidate.text == reading.text]
+                if len(same) == 1:
+                    track.candidate = same[0].candidate
+                    track.appeared_at = same[0].appeared_at
             candidate = track.candidate
             if candidate and (candidate.text != reading.text or frame_time - candidate.last_seen > 2):
                 candidate = None

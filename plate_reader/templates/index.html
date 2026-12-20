@@ -78,6 +78,8 @@
             <div><dt>Распознавание</dt><dd>{{ inference_device|upper }}</dd></div>
             {% endif %}
             <div><dt>Анализ кадра</dt><dd class="analysis-delay">—</dd></div>
+            <div><dt>Машин в кадре</dt><dd class="detected-count">—</dd></div>
+            <div><dt>Номеров подтверждено</dt><dd class="confirmed-count">—</dd></div>
             <div><dt>Последний сбой связи</dt><dd class="last-failure">{{ camera.last_failure or 'Сбоев не было' }}</dd></div>
             <div class="analysis-errors" {% if not camera.analysis_errors %}hidden{% endif %}>
               <dt>Ошибки анализа</dt><dd>{{ camera.analysis_errors }} · {{ camera.last_analysis_error }}</dd>

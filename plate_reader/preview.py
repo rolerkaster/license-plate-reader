@@ -30,7 +30,7 @@ class Preview:
     @staticmethod
     def annotations(reader: PassageReader) -> Annotations:
         return tuple(
-            (track.box, track.candidate.text if track.recorded and track.candidate else "")
+            (track.box, track.candidate.text if track.recorded and track.candidate and track.confirmed_patch else "")
             for track in reader.visible
         )
 

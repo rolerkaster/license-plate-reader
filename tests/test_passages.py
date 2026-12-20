@@ -6,6 +6,7 @@ import numpy as np
 
 from plate_reader.config import load_settings
 from plate_reader.models import Box, PlateReading
+from plate_reader.preview import Preview
 from plate_reader.tracking import PassageReader, Recognition
 
 PILOT_CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
@@ -29,6 +30,35 @@ class Scene:
 
 
 class PassageTest(unittest.TestCase):
+    def test_next_car_in_same_box_must_earn_its_own_confirmation(self):
+        other = PlateReading("Х456МТ196", CAR_PLATE.box, .97)
+        for i, reading in enumerate((CAR_PLATE, CAR_PLATE, other, CAR_PLATE, CAR_PLATE, other, other)):
+            self.process(i / 2, {CAR: reading})
+            self.assertEqual(self.readers["entrance"].visible[0].recorded, i in (1, 4, 6))
+        self.assertEqual([(r.plate, r.appeared_at) for r in self.observations],
+                         [(CAR_PLATE.text, None), (other.text, 102.5)])
+
+    def test_slow_analysis_keeps_a_stationary_vote_only_on_a_continuous_stream(self):
+        self.process(0, {CAR: CAR_PLATE}, connection=1)
+        self.process(1.6, {CAR: CAR_PLATE}, connection=2)
+        self.assertEqual(self.observations, [])
+        self.process(3.2, {CAR: CAR_PLATE}, connection=2)
+        self.assertEqual(len(self.observations), 1)
+
+    def test_unreadable_replacement_does_not_display_the_previous_label(self):
+        self.process(0, {CAR: CAR_PLATE})
+        self.process(.5, {CAR: CAR_PLATE})
+        self.process(1, {CAR: None})
+        self.assertEqual(Preview.annotations(self.readers["entrance"]), ((CAR, ""),))
+        self.process(1.5, {CAR: CAR_PLATE})
+        self.assertEqual(Preview.annotations(self.readers["entrance"]), ((CAR, CAR_PLATE.text),))
+        self.assertEqual(len(self.observations), 1)
+
+    def test_long_stall_never_combines_two_single_readings(self):
+        self.process(0, {CAR: CAR_PLATE}, connection=1)
+        self.process(2.1, {CAR: CAR_PLATE}, connection=1)
+        self.assertEqual(self.observations, [])
+
     def setUp(self) -> None:
         settings = load_settings(PILOT_CONFIG)
         self.scene = Scene()

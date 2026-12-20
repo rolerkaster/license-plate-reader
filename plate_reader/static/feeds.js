@@ -227,8 +227,11 @@ function showFrames(feed) {
     if (frozen) return;
     const objectURL = URL.createObjectURL(blob);
     try {
+      const next = new Image();
+      next.src = objectURL;
+      await next.decode();
+      if (frozen) return;
       img.src = objectURL;
-      await img.decode();
       frameBlob = blob;
       lastReceived = new Date();
       feed.classList.remove('interrupted');
@@ -241,9 +244,11 @@ function showFrames(feed) {
       view.show(size, JSON.parse(response.headers.get('X-Vehicles')));
       if (sourceSize) {
         sourceSize.textContent = size.join(' × ');
-        browserSize.textContent = img.naturalWidth + ' × ' + img.naturalHeight;
+        browserSize.textContent = next.naturalWidth + ' × ' + next.naturalHeight;
       }
       frames++;
+      // Keep the URL valid until the visible image has adopted the decoded pixels.
+      await img.decode();
     } finally {
       URL.revokeObjectURL(objectURL);
     }

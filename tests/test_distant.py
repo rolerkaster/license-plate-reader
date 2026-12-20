@@ -16,6 +16,20 @@ CAR = (380, 80, 660, 270)
 
 
 class DistantTest(unittest.TestCase):
+    def test_sign_moves_inside_the_new_vehicle_outline(self):
+        camera = Camera("a", "Въезд")
+        models = Mock()
+        reader = PassageReader(camera, models, Settings((camera,)))
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        entries = []
+        moved = PlateReading(PLATE.text, (510, 200, 578, 222), .98)
+        with patch("plate_reader.tracking.stroke_windows", return_value=[(440, 180, 590, 240)]):
+            for i in range(4):
+                models.vehicles.return_value = [] if i < 2 else [CAR]
+                models.readings.return_value = [PLATE if i < 2 else moved]
+                reader.process(frame, i / 2, i / 2, lambda: 0, entries.append)
+        self.assertEqual(len(entries), 1)
+
     def test_confirmed_sign_is_replaced_only_after_fresh_agreement(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         camera = Camera("a", "Въезд")
