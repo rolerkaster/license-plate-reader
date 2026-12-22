@@ -22,6 +22,7 @@ from .tracking import (
     plate_center_in_box,
     snapshot_jpeg,
     unambiguous_readings,
+    vehicle_snapshot,
 )
 from .video import video_frames
 
@@ -56,10 +57,13 @@ def samples(source: Path | bytearray, settings: Settings) -> Generator[tuple[flo
         yield None, image
 
 
-def frame_readings(image: np.ndarray, models: RecognitionBackend, threshold: float) -> list[PlateReading]:
+def frame_readings(image: np.ndarray, models: RecognitionBackend, threshold: float,
+                   *, vehicles: list[Box] | None = None) -> list[PlateReading]:
     # A close-up may show the plate but too little of the vehicle for YOLOX.
     height, width = image.shape[:2]
-    boxes = dict.fromkeys([*models.vehicles(image), (0, 0, width, height)])
+    if vehicles is None:
+        vehicles = models.vehicles(image)
+    boxes = dict.fromkeys([*vehicles, (0, 0, width, height)])
     readings = []
 
     def search(box: Box) -> None:
@@ -95,7 +99,8 @@ def scan(source: Path | bytearray, models: RecognitionBackend, settings: Setting
                 yield message(position=seconds, frames=frames)
                 continue
             try:
-                readings = frame_readings(image, models, settings.ocr_confidence)
+                vehicles = models.vehicles(image)
+                readings = frame_readings(image, models, settings.ocr_confidence, vehicles=vehicles)
             except Exception as error:  # noqa: BLE001 — native inference errors must not break the response stream
                 log.error("Ошибка распознавания файла (%s)", type(error).__name__)
                 yield message(error="Не удалось распознать кадр. Повторите проверку или выберите другой файл.")
@@ -120,11 +125,14 @@ def scan(source: Path | bytearray, models: RecognitionBackend, settings: Setting
                 jpeg = snapshot_jpeg(image[y:bottom, x:right], max_width=MAX_CROP_WIDTH)
                 if jpeg is None:
                     continue
+                matches = [box for box in vehicles if plate_center_in_box(reading, box)]
+                vehicle = vehicle_snapshot(image, matches[0] if len(matches) == 1 else None, reading.box)
                 scene = None
                 if seconds is not None:
                     preview = Preview(image, ((reading.box, text),))
                     scene = base64.b64encode(preview.jpeg("economy")).decode("ascii")
                 yield message(plate=display_plate(text), seconds=seconds, scene=scene,
+                              vehicle=base64.b64encode(vehicle).decode("ascii") if vehicle else None,
                               jpeg=base64.b64encode(jpeg).decode("ascii"))
                 confirmed.add(text)
                 candidates.pop(text, None)

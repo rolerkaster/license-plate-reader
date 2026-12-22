@@ -30,6 +30,17 @@ class Scene:
 
 
 class PassageTest(unittest.TestCase):
+    def test_single_misread_during_motion_does_not_duplicate_a_passage(self):
+        self.process(0, {})
+        for tick, plate in enumerate((CAR_PLATE, CAR_PLATE, TRUCK_PLATE, CAR_PLATE, CAR_PLATE), 1):
+            x = 100 + 15 * tick
+            car = (x, 100, x + 100, 200)
+            reading = PlateReading(plate.text, (x + 30, 160, x + 80, 172), .95)
+            self.process(tick / 4, {car: reading})
+
+        self.assertEqual([(r.plate, r.appeared_at) for r in self.observations], [(CAR_PLATE.text, 100.25)])
+        self.assertEqual(Preview.annotations(self.readers["entrance"]), ((car, CAR_PLATE.text),))
+
     def test_next_car_in_same_box_must_earn_its_own_confirmation(self):
         other = PlateReading("Х456МТ196", CAR_PLATE.box, .97)
         for i, reading in enumerate((CAR_PLATE, CAR_PLATE, other, CAR_PLATE, CAR_PLATE, other, other)):
@@ -115,6 +126,7 @@ class PassageTest(unittest.TestCase):
         sign[:] = 225
         cv2.putText(sign, "A123BC77", (5, 33), cv2.FONT_HERSHEY_DUPLEX, 1.2, (12, 12, 12), 2)
         blurred = cv2.GaussianBlur(frame, (19, 3), 5)
+        frame[75:150, 125:300] = 180
         reader = self.readers["entrance"]
         for ts, photo, score in [(1, blurred, .96), (1.25, frame, .95)]:
             self.scene.detections = {car: PlateReading("А123ВС77", box, score)}
@@ -124,6 +136,9 @@ class PassageTest(unittest.TestCase):
         snapshot = cv2.imdecode(np.frombuffer(row.snapshot, np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(snapshot.shape, sign.shape)
         self.assertLess(float(cv2.absdiff(snapshot, sign).mean()), 2.0)
+        car_image = cv2.imdecode(np.frombuffer(row.vehicle_snapshot, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(car_image.shape, (273, 323, 3))
+        self.assertLess(float(cv2.absdiff(car_image, frame[27:, 77:]).mean()), 2.0)
 
     def test_stationary_plate_reconfirmed_in_place_after_a_stream_stall_is_not_duplicated(self):
         self.process(0, {CAR: CAR_PLATE})

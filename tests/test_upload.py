@@ -15,7 +15,19 @@ from plate_reader.models import PlateReading
 from plate_reader.proposals import sign_windows
 from plate_reader.uploads import frame_readings
 from plate_reader.web import Operator, create_app
-from scripts.make_upload_samples import example
+
+
+def plate_image() -> np.ndarray:
+    frame = np.full((540, 960, 3), 63, np.uint8)
+    cv2.rectangle(frame, (240, 281), (720, 397), (12, 12, 12), -1)
+    cv2.rectangle(frame, (245, 286), (715, 392), (255, 255, 255), -1)
+    cv2.line(frame, (584, 288), (584, 391), (0, 0, 0), 3)
+    for i, character in enumerate("A323BC"):
+        size = 2.52 if character.isdigit() else 2.26
+        cv2.putText(frame, character, (248 + i * 55, 375), cv2.FONT_HERSHEY_DUPLEX, size,
+                    (5, 5, 5), 5, cv2.LINE_AA)
+    cv2.putText(frame, "77", (607, 351), cv2.FONT_HERSHEY_DUPLEX, 2.18, (5, 5, 5), 5, cv2.LINE_AA)
+    return frame
 
 
 class CloseUp:
@@ -35,7 +47,7 @@ def events(response):
 
 class WidePhotoTest(unittest.TestCase):
     def test_extra_windows_are_bounded_and_do_not_bypass_the_ocr_threshold(self):
-        image = np.tile(cv2.resize(example(), (400, 225)), (3, 5, 1))
+        image = np.tile(cv2.resize(plate_image(), (400, 225)), (3, 5, 1))
         windows = sign_windows(image)
         self.assertGreater(len(windows), 0)
         self.assertLessEqual(len(windows), 4)
@@ -44,8 +56,8 @@ class WidePhotoTest(unittest.TestCase):
 
     def test_tilted_and_low_contrast_signs_are_in_the_search_area(self):
         rotation = cv2.getRotationMatrix2D((480, 270), 16, 1)
-        for car in (cv2.warpAffine(example(), rotation, (960, 540)),
-                    cv2.convertScaleAbs(example(), alpha=.32, beta=130)):
+        for car in (cv2.warpAffine(plate_image(), rotation, (960, 540)),
+                    cv2.convertScaleAbs(plate_image(), alpha=.32, beta=130)):
             image = np.full((1520, 2688, 3), 40, np.uint8)
             image[840:1065, 1700:2100] = cv2.resize(car, (400, 225), interpolation=cv2.INTER_AREA)
             windows = sign_windows(image)
@@ -53,7 +65,7 @@ class WidePhotoTest(unittest.TestCase):
 
     def test_detected_nearby_car_does_not_hide_another_distant_sign(self):
         image = np.full((1520, 2688, 3), 40, np.uint8)
-        image[840:1065, 1700:2100] = cv2.resize(example(), (400, 225), interpolation=cv2.INTER_AREA)
+        image[840:1065, 1700:2100] = cv2.resize(plate_image(), (400, 225), interpolation=cv2.INTER_AREA)
         nearby = PlateReading("Х456МТ196", (300, 490, 620, 560), .96)
         distant = PlateReading("А323ВС77", (1800, 957, 2000, 1006), .98)
 
@@ -70,7 +82,7 @@ class WidePhotoTest(unittest.TestCase):
 
     def test_small_sign_gets_a_second_chance_at_original_resolution(self):
         image = np.full((1520, 2688, 3), 40, np.uint8)
-        image[840:1065, 1700:2100] = cv2.resize(example(), (400, 225), interpolation=cv2.INTER_AREA)
+        image[840:1065, 1700:2100] = cv2.resize(plate_image(), (400, 225), interpolation=cv2.INTER_AREA)
         plate = PlateReading("А323ВС77", (1800, 957, 2000, 1006), .98)
 
         class DistantPlate(CloseUp):
@@ -128,8 +140,27 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result["seconds"])
         crop = cv2.imdecode(np.frombuffer(base64.b64decode(result["jpeg"]), np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(crop.shape, (40, 180, 3))
+        scene = cv2.imdecode(np.frombuffer(base64.b64decode(result["vehicle"]), np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(scene.shape, (160, 240, 3))
         self.assertEqual(done["frames"], 1)
         self.assertIn("Записей пока нет.", (await self.client.get("/entries")).text)
+
+    async def test_each_plate_gets_its_own_vehicle_even_when_read_on_the_whole_photo(self):
+        image = np.zeros((200, 600, 3), np.uint8)
+        image[20:180, 30:260] = 70
+        image[20:180, 340:570] = 170
+        self.models.vehicles = lambda frame: [(340, 20, 570, 180), (30, 20, 260, 180)]
+        self.models.readings = lambda frame, box: [] if box[0] else [
+            PlateReading("А123ВС77", (90, 130, 200, 160), .98),
+            PlateReading("Х456МТ196", (390, 125, 480, 155), .97)]
+        photo = cv2.imencode(".png", image)[1].tobytes()
+        response = await self.client.post("/recognize", headers=self.headers, content=photo)
+        first, second, _ = events(response)
+        for result, color in [(first, 70), (second, 170)]:
+            data = np.frombuffer(base64.b64decode(result["vehicle"]), np.uint8)
+            car = cv2.imdecode(data, cv2.IMREAD_COLOR)
+            self.assertEqual(car.shape, (196, 266, 3))
+            np.testing.assert_allclose(car[90, 100], color, atol=2)
 
     async def test_frozen_frame_can_be_read_without_writing_a_temporary_file(self):
         image = np.full((160, 240, 3), 155, np.uint8)
@@ -172,6 +203,9 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
         scene = cv2.imdecode(np.frombuffer(base64.b64decode(found["scene"]), np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(scene.shape, (160, 240, 3))
         self.assertTrue(results[-1]["done"])
+        vehicle = cv2.imdecode(np.frombuffer(base64.b64decode(found["vehicle"]), np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(vehicle.shape, scene.shape)
+        self.assertAlmostEqual(vehicle.mean(), 180, delta=3)
         self.assertEqual(results[-1]["frames"], 6)
         self.assertIn("Записей пока нет.", (await self.client.get("/entries")).text)
 

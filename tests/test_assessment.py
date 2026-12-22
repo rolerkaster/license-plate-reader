@@ -1,12 +1,14 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cv2
 import numpy as np
 
 from plate_reader.assessment import ExpectedPassage, assess, score_passages
 from plate_reader.config import Camera, Settings
+from plate_reader.reading import PlateReading
 from plate_reader.tracking import Recognition
 
 
@@ -19,6 +21,21 @@ class EmptyScene:
 
 
 class AssessmentTest(unittest.TestCase):
+    def test_slow_video_confirms_a_stationary_plate_like_a_continuous_camera(self):
+        class ParkedCar:
+            def vehicles(self, frame):
+                return [(0, 0, 200, 100)]
+
+            def readings(self, frame, vehicle):
+                return [PlateReading("А123ВС77", (40, 60, 120, 80), .95)]
+
+        camera = Camera("gate", "Въезд")
+        frame = np.zeros((100, 200, 3), np.uint8)
+        with patch("plate_reader.assessment.video_frames", return_value=[(0, frame), (1.6, frame)]):
+            report = assess(Path("road.avi"), [ExpectedPassage(0, 2, "А123ВС77")], camera, "day",
+                            ParkedCar(), Settings((camera,)))
+        self.assertEqual(report["counts"]["correct"], 1)
+
     def test_scoring_distinguishes_errors_misses_duplicates_and_unlabelled_reads(self):
         labelled = [ExpectedPassage(1, 4, "А123ВС77"), ExpectedPassage(5, 6, "Х123МТ77"),
                     ExpectedPassage(8, 9, "М100КК97")]

@@ -1,5 +1,7 @@
 import re
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from html import unescape
 from pathlib import Path
@@ -163,6 +165,12 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         decoded = cv2.imdecode(np.frombuffer(snapshot.content, dtype=np.uint8), cv2.IMREAD_COLOR)
         assert decoded is not None
         np.testing.assert_allclose(decoded, plate_image, atol=25)
+        self.assertIn(f'href="{snapshot_url}?vehicle=1"', entries)
+        car = await self.client.get(snapshot_url + "?vehicle=1")
+        self.assertEqual(car.headers["content-type"], "image/jpeg")
+        decoded_car = cv2.imdecode(np.frombuffer(car.content, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(decoded_car.shape, frame.shape)
+        self.assertLess(float(cv2.absdiff(decoded_car, frame).mean()), 2)
 
     async def test_operator_sees_three_digit_region_when_appearance_is_unknown_after_reconnection(self):
         frame, _ = frame_with_plate("X456MT196")
@@ -191,11 +199,29 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
 
 
 class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
+    async def test_existing_database_keeps_plate_and_only_shows_car_for_new_records(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "журнал.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE recognitions (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                       camera_id TEXT, camera_name TEXT, plate TEXT, appeared_at REAL, read_at REAL,
+                       snapshot BLOB NOT NULL)""")
+            db.execute("INSERT INTO recognitions VALUES (1, 'a', 'Въезд', 'А123ВС77', NULL, ?, ?)",
+                       (time(), b"old"))
+        Journal(path).append(Recognition("a", "Въезд", "Х456МТ196", None, time(), b"new", b"car"))
+        client = await self.enterAsyncContext(journal_client(Journal(path)))
+        await login_operator(self, client)
+        rows = (await client.get("/entries")).text
+        self.assertNotIn("/snapshots/1.jpg?vehicle", rows)
+        self.assertIn("/snapshots/2.jpg?vehicle=1", rows)
+        self.assertEqual((await client.get("/snapshots/1.jpg")).content, b"old")
+        self.assertEqual((await client.get("/snapshots/1.jpg?vehicle=1")).status_code, 404)
+        self.assertEqual((await client.get("/snapshots/2.jpg?vehicle=1")).content, b"car")
+
     async def test_record_and_direct_snapshot_expire_at_thirty_days_after_reading(self):
         now = int(time())
         directory = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(directory / "journal.sqlite3")
-        journal.append(Recognition("entrance", "Въезд", "А123ВС77", now - 60, now, b"sample jpeg"))
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", now - 60, now, b"sample jpeg", b"car"))
         client = await self.enterAsyncContext(journal_client(journal))
         await login_operator(self, client)
 
@@ -207,10 +233,12 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(snapshot.status_code, 200)
             self.assertEqual(snapshot.headers["cache-control"], "no-store")
             self.assertEqual(snapshot.content, b"sample jpeg")
+            self.assertEqual((await client.get(snapshot_url + "?vehicle=1")).content, b"car")
 
             clock.return_value = now + 30 * 86400
             self.assertIn("Записей пока нет.", (await client.get("/entries")).text)
             self.assertEqual((await client.get(snapshot_url)).status_code, 404)
+            self.assertEqual((await client.get(snapshot_url + "?vehicle=1")).status_code, 404)
 
     async def test_operator_combines_plate_camera_and_reading_period(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
@@ -243,7 +271,7 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
         journal = Journal(directory / "journal.sqlite3")
         journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, time(), b"sample jpeg"))
         client = await self.enterAsyncContext(journal_client(journal))
-        for path in ("/", "/entries", "/camera-status", "/snapshots/1.jpg"):
+        for path in ("/", "/entries", "/camera-status", "/snapshots/1.jpg", "/snapshots/1.jpg?vehicle=1"):
             response = await client.get(path)
             self.assertEqual(response.status_code, 302)
             self.assertEqual(response.headers["location"], "/login")

@@ -8,13 +8,6 @@ import numpy as np
 
 def video_frames(video: Path, analysis_fps: float) -> Generator[tuple[float, np.ndarray], None, None]:
     """Sample local video by media time, independently of inference speed."""
-    for offset, frame, _ in playback_frames(video, analysis_fps):
-        yield offset, frame
-
-
-def playback_frames(video: Path, analysis_fps: float, preview_fps: int = 0
-                    ) -> Generator[tuple[float, np.ndarray, bool], None, None]:
-    """Decode the union of preview and analysis samples on independent media clocks."""
     if not video.is_file():
         raise FileNotFoundError(f"Видеофайл не найден — {video}")
     decoded = False
@@ -26,7 +19,6 @@ def playback_frames(video: Path, analysis_fps: float, preview_fps: int = 0
         if not isfinite(fps) or fps <= 0:
             raise OSError(f"Не удалось определить частоту кадров видео {video}.")
         next_frame, previous_time, index = 0.0, -1.0, 0
-        next_preview = 0.0
         while capture.grab():
             position = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
             if isfinite(position) and position > previous_time:
@@ -35,19 +27,14 @@ def playback_frames(video: Path, analysis_fps: float, preview_fps: int = 0
                 offset = max(index / fps, previous_time + 1 / fps)
             previous_time = offset
             index += 1
-            analyze = offset + 1e-6 >= next_frame
-            preview = preview_fps and offset + 1e-6 >= next_preview
-            if not analyze and not preview:
+            if offset + 1e-6 < next_frame:
                 continue
-            if analyze:
-                next_frame = max(next_frame + 1 / analysis_fps, offset + 1 / fps)
-            if preview:
-                next_preview = max(next_preview + 1 / preview_fps, offset + 1 / fps)
+            next_frame = max(next_frame + 1 / analysis_fps, offset + 1 / fps)
             ok, frame = capture.retrieve()
             if not ok:
                 continue
             decoded = True
-            yield offset, frame, analyze
+            yield offset, frame
     finally:
         capture.release()
     if not decoded:

@@ -36,6 +36,7 @@ class Recognition:
     appeared_at: float | None
     read_at: float
     snapshot: bytes
+    vehicle_snapshot: bytes | None = None
 
 
 @dataclass
@@ -45,6 +46,7 @@ class Candidate:
     last_seen: float
     snapshot_rank: float
     snapshot: bytes
+    vehicle_snapshot: bytes | None
 
 
 def snapshot_rank(crop: np.ndarray, confidence: float) -> float:
@@ -58,14 +60,32 @@ def snapshot_rank(crop: np.ndarray, confidence: float) -> float:
     return confidence + .04 * detail
 
 
-def snapshot_jpeg(crop: np.ndarray, *, max_width: int | None = None) -> bytes | None:
+def snapshot_jpeg(crop: np.ndarray, *, max_width: int | None = None, quality: int = 96) -> bytes | None:
     """Encode the original pixels used for operator review, before OCR processing."""
     height, width = crop.shape[:2]
     if max_width and width > max_width:
         size = (max_width, max(1, round(max_width * height / width)))
         crop = cv2.resize(crop, size, interpolation=cv2.INTER_AREA)
-    ok, image = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, 96])
+    ok, image = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, quality])
     return image.tobytes() if ok else None
+
+
+def vehicle_snapshot(frame: np.ndarray, vehicle: Box | None, plate: Box) -> bytes | None:
+    """Include the whole detection or a wide view around an isolated plate."""
+    if vehicle is None:
+        # A distant plate can be a tiny part of a busy frame. Keep more space
+        # above the plate for the body, without selecting a neighbouring car.
+        x, y, right, bottom = plate
+        unit = right - x
+        left, top = x - 5 * unit, y - 5 * unit
+        right, bottom = right + 5 * unit, bottom + 2 * unit
+    else:
+        x, y, right, bottom = vehicle
+        margin = max(4, round(.08 * max(right - x, bottom - y)))
+        left, top = x - margin, y - margin
+        right, bottom = right + margin, bottom + margin
+    crop = frame[max(0, top):bottom, max(0, left):right]
+    return snapshot_jpeg(crop, max_width=1280, quality=88)
 
 
 @dataclass(frozen=True)
@@ -162,6 +182,7 @@ class Track:
     velocity: tuple[float, float] = (0, 0)
     candidate: Candidate | None = None
     recorded: bool = False
+    last_recorded_plate: str | None = None
     prior_confirmation: ConfirmedPosition | None = None
     plate_only: bool = False
     confirmed_patch: PlatePatch | None = None
@@ -239,7 +260,7 @@ class PassageTracker:
     def __init__(self, occlusion_seconds: float):
         self.occlusion_seconds = occlusion_seconds
         self.tracks: list[Track] = []
-        self.first_frame = True
+        self.previous_time: float | None = None
 
     def update(self, boxes: list[Box], frame_time: float, appeared_at: float,
                width: int, height: int,
@@ -254,8 +275,8 @@ class PassageTracker:
                                for track in self.tracks])
             scores[scores < 0.19] = 0
             self._resolve_enclosures(scores, boxes, read_plate)
-            # A plate and the whole car have very different areas. Across that
-            # transition require both identity and location, never geometry alone.
+            # A plate and the whole car have very different areas. Match known
+            # plates by identity and location before assigning the remaining boxes.
             for i, track in enumerate(self.tracks):
                 for j, box in enumerate(boxes):
                     if track.plate_only == (box in isolated):
@@ -266,6 +287,7 @@ class PassageTracker:
                     scores[i, j] = float(bool(reading and track.candidate
                                               and reading.text == track.candidate.text
                                               and center_inside(sign, car)))
+            self._match_first_readings(scores, boxes, isolated)
             previous, current = linear_sum_assignment(scores, maximize=True)
             for track_index, box_index in zip(previous, current):
                 if scores[track_index, box_index] > 0:
@@ -281,12 +303,26 @@ class PassageTracker:
                        if index in matched_tracks or not track.leaving(width, height)]
         for index, box in enumerate(boxes):
             if index not in matched_boxes:
-                track = Track(box, frame_time, None if self.first_frame or box in isolated else appeared_at,
-                              plate_only=box in isolated)
+                arrival = None if self.previous_time is None or box in isolated else appeared_at
+                track = Track(box, frame_time, arrival, plate_only=box in isolated)
                 self.tracks.append(track)
                 visible.append(track)
-        self.first_frame = False
+        self.previous_time = frame_time
         return visible
+
+    def _match_first_readings(self, scores: np.ndarray, boxes: list[Box], isolated: set[Box]) -> None:
+        """Carry arrival time when one unread car becomes one isolated plate."""
+        for j, sign in enumerate(boxes):
+            if sign not in isolated or scores[:, j].any():
+                continue
+            owners = [(i, t) for i, t in enumerate(self.tracks)
+                      if not t.plate_only and center_inside(sign, t.box)]
+            if len(owners) != 1:
+                continue
+            i, track = owners[0]
+            if (track.candidate is None and track.last_seen == self.previous_time and not scores[i].any()
+                    and sum(center_inside(other, track.box) for other in isolated) == 1):
+                scores[i, j] = 1
 
     def _resolve_enclosures(self, scores: np.ndarray, boxes: list[Box],
                             read_plate: Callable[[Box], PlateReading | None]) -> None:
@@ -355,8 +391,8 @@ class PassageReader:
                 limit = RECONNECT_WINDOW if reconnected else self.settings.stream_timeout_seconds
                 for track in self.visible:
                     position = track.prior_confirmation
-                    if track.recorded and track.candidate:
-                        position = ConfirmedPosition(track.box, track.candidate.text, track.last_seen)
+                    if track.last_recorded_plate:
+                        position = ConfirmedPosition(track.box, track.last_recorded_plate, track.last_seen)
                     if position and frame_time - position.seen_at <= limit:
                         positions.append(position)
                 self.tracker = PassageTracker(self.settings.occlusion_seconds)
@@ -371,6 +407,8 @@ class PassageReader:
         sign = PlatePatch(reading.box, PlatePatch.sample(frame, reading.box))
         track.confirmed_patch = sign
         track.recorded = True
+        track.last_recorded_plate = reading.text
+        track.prior_confirmation = None
         vehicle = None if track.plate_only else PlatePatch(track.box, PlatePatch.sample(frame, track.box))
         self.stationary = [item for item in self.stationary
                            if overlap(item.sign.box, sign.box) < STATIONARY_PLATE_OVERLAP]
@@ -468,7 +506,6 @@ class PassageReader:
                     continue
                 # Another sign can occupy the same pixels between sparse frames.
                 # Hide the old label but avoid a duplicate after a single misread.
-                track.prior_confirmation = ConfirmedPosition(track.box, track.candidate.text, frame_time)
                 track.recorded = False
                 track.confirmed_patch = None
                 track.appeared_at = None if track.plate_only else appeared_at
@@ -493,18 +530,20 @@ class PassageReader:
                 snapshot = snapshot_jpeg(crop)
                 if snapshot is None:
                     continue
+                vehicle = None if track.plate_only else track.box
+                car = vehicle_snapshot(frame, vehicle, reading.box)
                 candidate = Candidate(reading.text, candidate.count if candidate else 0,
-                                      frame_time, rank, snapshot)
+                                      frame_time, rank, snapshot, car)
                 track.candidate = candidate
             candidate.count += 1
             candidate.last_seen = frame_time
             if candidate.count < self.settings.confirmation_frames:
                 continue
             same_sign = stationary and stationary.text == reading.text
-            same_track = track.prior_confirmation and candidate.text == track.prior_confirmation.text
-            if not (same_sign or same_track):
+            resumed = track.prior_confirmation and candidate.text == track.prior_confirmation.text
+            if not (same_sign or resumed or candidate.text == track.last_recorded_plate):
                 save(Recognition(self.camera.id, self.camera.name, candidate.text, track.appeared_at,
-                                 read_clock(), candidate.snapshot))
+                                 read_clock(), candidate.snapshot, candidate.vehicle_snapshot))
                 saved += 1
             self._remember(track, frame, reading)
         return saved

@@ -279,7 +279,6 @@ function showFrames(feed) {
       frames = 0;
       started = now;
     }
-    if (tag && profile() === loadedQuality && ['done', 'error'].includes(state.dataset.state)) return;
     timer = setTimeout(requestFrame, !tag ? 750 : 0);
   }
   requestFrame();

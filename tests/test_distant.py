@@ -16,6 +16,22 @@ CAR = (380, 80, 660, 270)
 
 
 class DistantTest(unittest.TestCase):
+    def test_isolated_plate_keeps_appearance_only_for_one_unambiguous_car(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        camera = Camera("a", "Въезд")
+        for cars, expected in (([CAR], .5), ([CAR, (430, 120, 800, 320)], None), ([], None)):
+            with self.subTest(cars=cars):
+                models = Mock()
+                models.vehicles.side_effect = [[], cars, [], []]
+                models.readings.side_effect = lambda image, box, cars=cars: [] if box in cars else [PLATE]
+                reader = PassageReader(camera, models, Settings((camera,)))
+                entries = []
+                with patch("plate_reader.tracking.stroke_windows",
+                           side_effect=[[], [], [(440, 180, 590, 240)], [(440, 180, 590, 240)]]):
+                    for i in range(4):
+                        reader.process(frame, i / 2, i / 2, lambda: 2, entries.append)
+                self.assertEqual([entry.appeared_at for entry in entries], [expected])
+
     def test_sign_moves_inside_the_new_vehicle_outline(self):
         camera = Camera("a", "Въезд")
         models = Mock()
@@ -29,6 +45,8 @@ class DistantTest(unittest.TestCase):
                 models.readings.return_value = [PLATE if i < 2 else moved]
                 reader.process(frame, i / 2, i / 2, lambda: 0, entries.append)
         self.assertEqual(len(entries), 1)
+        scene = cv2.imdecode(np.frombuffer(entries[0].vehicle_snapshot, np.uint8), cv2.IMREAD_COLOR)
+        self.assertEqual(scene.shape, (358, 748, 3))
 
     def test_confirmed_sign_is_replaced_only_after_fresh_agreement(self):
         frame = np.zeros((720, 1280, 3), np.uint8)

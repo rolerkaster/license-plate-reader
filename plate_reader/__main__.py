@@ -13,7 +13,6 @@ import uvicorn
 
 from .assessment import assess, load_labels
 from .config import Camera, Settings, load_settings
-from .demo import demo
 from .focus import CameraFocus
 from .journal import Journal
 from .models import DEVICES, OCR_MODELS, RecognitionModels
@@ -120,17 +119,12 @@ def main() -> None:
     commands.add_parser("init-operator", help="Создать учётную запись оператора")
     live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
     live.add_argument("--port", type=int, default=8080)
-    preview = commands.add_parser("demo", help="Распознать видео или фотографии во временном журнале")
-    source = preview.add_mutually_exclusive_group()
-    source.add_argument("--photos", type=Path)
-    source.add_argument("--video", type=Path, nargs="+", help="Один или два локальных видеофайла")
-    preview.add_argument("--port", type=int, default=8081)
     evaluation = commands.add_parser("assess", help="Проверить распознавание на размеченной записи")
     evaluation.add_argument("--video", type=Path, required=True)
     evaluation.add_argument("--labels", type=Path, required=True)
     evaluation.add_argument("--camera", required=True)
     evaluation.add_argument("--lighting", choices=("day", "night"), required=True)
-    for command in (live, preview, evaluation):
+    for command in (live, evaluation):
         command.add_argument("--device", choices=DEVICES, default="auto", help="Устройство распознавания")
         command.add_argument("--ocr", choices=OCR_MODELS, default="global",
                              help="Модель распознавания символов")
@@ -146,15 +140,6 @@ def main() -> None:
             add_operator(args.data_dir)
         elif args.command == "serve":
             serve(args)
-        elif args.command == "demo":
-            if args.video and len(args.video) > 2:
-                parser.error("Укажите один или два видеофайла.")
-            for path in args.video or []:
-                if not path.is_file():
-                    raise ValueError(f"Видеофайл не найден — {path}")
-            settings = load_settings(args.config) if args.config.is_file() else Settings(cameras=())
-            models = load_models(args, settings)
-            demo(args.photos, args.video, args.port, settings, models)
         else:
             assess_file(args)
     except (OSError, ValueError, TypeError, KeyError, DatabaseError, httpx.HTTPError) as error:

@@ -101,7 +101,7 @@ def assess(video: Path, expected: list[ExpectedPassage], camera: Camera, lightin
     processed = 0
     for offset, frame in video_frames(video, settings.analysis_fps):
         started = perf_counter()
-        reader.process(frame, offset, offset, partial(float, offset), reads.append)
+        reader.process(frame, offset, offset, partial(float, offset), reads.append, connection=1)
         image_times.append(perf_counter() - started)
         processed += 1
     return {"video": str(video), "camera": camera.id, "lighting": lighting,

@@ -4,7 +4,10 @@ const refreshError = document.getElementById('refresh-error');
 const cards = new Map(Array.from(document.querySelectorAll('[data-camera]'), card => [card.dataset.camera, card]));
 const page = Number(new URLSearchParams(location.search).get('page')) || 1;
 const preview = document.getElementById('preview');
-const photo = preview.querySelector('.photo');
+const photo = preview.querySelector('.photo.number');
+const vehiclePhoto = preview.querySelector('.photo.vehicle');
+const vehicleImage = vehiclePhoto.querySelector('img');
+const vehicleUnavailable = vehiclePhoto.querySelector('span');
 const image = photo.querySelector('img');
 const snapshotSize = document.getElementById('snapshot-size');
 const unavailable = photo.querySelector('span');
@@ -27,7 +30,17 @@ function selectRecord(row) {
   document.getElementById('camera-name').textContent = camera.textContent;
   document.getElementById('appeared').textContent = appeared.textContent;
   document.getElementById('read').textContent = read.textContent;
-  photo.href = row.querySelector('.snapshot').href;
+  photo.href = row.querySelector('.snapshot:not(.vehicle)').href;
+  const vehicle = row.querySelector('.snapshot.vehicle');
+  if (vehicle) {
+    vehiclePhoto.hidden = false;
+    vehiclePhoto.href = vehicle.href;
+    vehicleUnavailable.hidden = true;
+    vehicleImage.hidden = false;
+    vehicleImage.src = vehicle.href;
+  } else {
+    clearVehicle();
+  }
   snapshotSize.textContent = '—';
   unavailable.hidden = true;
   image.hidden = false;
@@ -38,12 +51,24 @@ function selectRecord(row) {
   }
 }
 
+function clearVehicle() {
+  vehiclePhoto.hidden = true;
+  vehicleImage.removeAttribute('src');
+  vehiclePhoto.removeAttribute('href');
+}
+
+vehicleImage.addEventListener('error', () => {
+  vehicleImage.hidden = true;
+  vehicleUnavailable.hidden = false;
+});
+
 function closePreview() {
   entries.querySelector('[aria-current]')?.removeAttribute('aria-current');
   selectedId = null;
   preview.close();
   image.removeAttribute('src');
   photo.removeAttribute('href');
+  clearVehicle();
 }
 
 function syncPreview() {
@@ -130,7 +155,6 @@ async function refresh() {
         results.push(get('/entries' + location.search).then(response => response.text()));
       }
       const [cameras, rows] = await Promise.all(results);
-      updatePlayback(cameras);
       for (const camera of cameras) {
         const card = cards.get(camera.id);
         if (!card) continue;
@@ -173,17 +197,8 @@ async function refresh() {
   } catch (error) {
     refreshError.hidden = false;
   } finally {
-    setTimeout(refresh, document.getElementById("playback") ? 650 : 2000);
+    setTimeout(refresh, 2000);
   }
 }
 
-setTimeout(refresh, document.getElementById("playback") ? 650 : 2000);
-
-const playback = document.querySelector('#playback button');
-function updatePlayback(cameras) {
-  if (!playback) return;
-  const finished = cameras.every(camera => ['done', 'error'].includes(camera.state));
-  playback.disabled = finished;
-  if (finished) playback.textContent = 'Обработка завершена';
-  else if (cameras.some(camera => camera.state === 'paused')) playback.textContent = 'Продолжить';
-}
+setTimeout(refresh, 2000);

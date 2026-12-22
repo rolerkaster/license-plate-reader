@@ -1,5 +1,7 @@
 .venv/
 .venv-cuda/
+.venv-win/
+.venv-win-cuda/
 __pycache__/
 *.py[cod]
 /config.json

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, Lock
+from threading import Lock
 from typing import Annotated, Literal, Protocol
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
@@ -131,7 +131,7 @@ async def uploaded_media(request: Request) -> AsyncIterator[Path | bytearray]:
 
 
 def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list[dict]], *,
-               previews: Mapping[str, PreviewSource] | None = None, playing: Event | None = None,
+               previews: Mapping[str, PreviewSource] | None = None,
                focus: CameraFocus | None = None,
                models: RecognitionBackend | None = None, settings: Settings | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, redirect_slashes=False, max_body_size=MAX_FORM_BYTES)
@@ -253,11 +253,10 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
              "cameras": cameras, "statuses": rows, "csrf": csrf_token(request),
              "has_focus": focus is not None and bool(previews),
-             "has_previews": bool(previews), "video": playing is not None,
+             "has_previews": bool(previews),
              "max_upload_bytes": MAX_UPLOAD_BYTES,
              "inference_device": getattr(models, "device", None),
-             "can_upload": models is not None and settings is not None,
-             "playing": playing is not None and playing.is_set()},
+             "can_upload": models is not None and settings is not None},
         )
 
     @protected.api_route("/entries", methods=["GET", "HEAD"], response_class=HTMLResponse)
@@ -291,22 +290,9 @@ def create_app(journal: Journal, operator: Operator, statuses: Callable[[], list
         return Response(current.jpeg(quality, overlay=overlay == "embedded"),
                         media_type="image/jpeg", headers=headers)
 
-    @protected.post("/playback")
-    async def playback(request: Request) -> RedirectResponse:
-        if playing is None:
-            raise HTTPException(404)
-        form = await checked_form(request)
-        if form.get("action") == "play":
-            playing.set()
-        elif form.get("action") == "pause":
-            playing.clear()
-        else:
-            raise HTTPException(400)
-        return redirect_to("index")
-
     @protected.api_route("/snapshots/{record_id:int}.jpg", methods=["GET", "HEAD"])
-    def snapshot(record_id: int) -> Response:
-        image = journal.snapshot(record_id)
+    def snapshot(record_id: int, vehicle: bool = False) -> Response:
+        image = journal.snapshot(record_id, vehicle=vehicle)
         if image is None:
             raise HTTPException(404)
         return Response(image, media_type="image/jpeg")
