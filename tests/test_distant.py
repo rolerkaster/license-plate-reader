@@ -93,6 +93,12 @@ class DistantTest(unittest.TestCase):
         self.assertEqual([(e.plate, e.appeared_at) for e in entries], [(PLATE.text, None)])
         self.assertEqual(Preview.annotations(reader), ((PLATE.box, PLATE.text),))
 
+        # The sign alone must survive a long disconnect when its pixels still match.
+        for tick in (130, 130.5):
+            reader.process(frame, tick, tick, lambda tick=tick: tick, entries.append, connection=2)
+        self.assertEqual(Preview.annotations(reader), ((PLATE.box, PLATE.text),))
+        self.assertEqual([e.read_at for e in entries], [.4])
+
     def test_switching_between_plate_and_car_does_not_duplicate_a_passage(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         camera = Camera("a", "Въезд")

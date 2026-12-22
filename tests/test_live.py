@@ -15,6 +15,7 @@ import numpy as np
 from plate_reader.config import Camera, Settings
 from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
+from plate_reader.preview import Preview
 from plate_reader.streams import CameraWorker, Frame, Overlay, mjpeg_frames
 from plate_reader.tracking import PassageReader
 from plate_reader.web import Operator, create_app
@@ -30,6 +31,34 @@ class Car:
 
 
 class StreamTest(unittest.TestCase):
+    def test_long_reconnect_reuses_only_a_visually_unchanged_parked_passage(self):
+        camera = Camera("a", "Въезд", 1)
+        reader = PassageReader(camera, Car(), Settings((camera,)))
+        parked = np.full((160, 240, 3), 60, np.uint8)
+        parked[40:85, 25:210] = 150
+        parked[100:140, 30:210] = 220
+        cv2.putText(parked, "A123BC77", (35, 128), cv2.FONT_HERSHEY_DUPLEX, 1, (20,) * 3, 2)
+        entries = []
+
+        def process(tick, connection, frame):
+            reader.process(frame, tick, tick, lambda: tick, entries.append, connection=connection)
+            return Preview.annotations(reader)[0][1]
+
+        process(0, 1, parked)
+        self.assertEqual(process(.5, 1, parked), "А123ВС77")
+        # A VPN outage can exceed two minutes. Reconfirm from fresh frames.
+        resumed = cv2.add(parked, (5, 5, 5, 0))
+        self.assertEqual(process(125, 2, resumed), "")
+        self.assertEqual(process(125.5, 2, resumed), "А123ВС77")
+        self.assertEqual([row.read_at for row in entries], [.5])
+
+        # The same plate and detector box alone cannot bridge a long outage.
+        changed = parked.copy()
+        changed[40:85, 25:210] = 0
+        process(250, 3, changed)
+        process(250.5, 3, changed)
+        self.assertEqual([row.read_at for row in entries], [.5, 250.5])
+
     def test_unchanged_vehicle_without_readable_plate_keeps_its_yellow_box_between_frames(self):
         camera = Camera("a", "Въезд", 1)
         models = Mock(vehicles=Mock(return_value=[(10, 30, 230, 150)]), readings=Mock(return_value=[]))

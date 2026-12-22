@@ -141,9 +141,16 @@ class StationaryPassage:
         threshold = .88 if self.vehicle_matches(frame) else .93
         return min(number, region) >= threshold
 
-    def present(self, frame: np.ndarray) -> bool:
+    def present(self, frame: np.ndarray, *, after_outage: bool = False) -> bool:
         # Compare fixed camera coordinates, never a fresh detector crop.
-        # A missed detection is not an exit if the car or sign is still there.
+        if after_outage:
+            # After a long disconnection a similar outline alone is not evidence
+            # of continuity. Check the sign AND the vehicle when both are available.
+            if self.vehicle is None:
+                return min(self.sign.part_scores(*self.sign.aligned(frame))) >= .93
+            body = self.vehicle
+            return (correlation(body.gray, body.sample(frame, body.box)) >= .90
+                    and correlation(*self.sign.aligned(frame)) >= .85)
         return self.vehicle_matches(frame) or correlation(*self.sign.aligned(frame)) >= .85
 
 
@@ -334,9 +341,11 @@ class PassageReader:
         self.previous_size: tuple[int, int] | None = None
         self.connection: int | None = None
 
-    def _resume(self, frame_time: float, size: tuple[int, int], connection: int | None) -> list[ConfirmedPosition]:
+    def _resume(self, frame_time: float, frame: np.ndarray, connection: int | None) -> list[ConfirmedPosition]:
         """A missing interval can preserve a confirmed identity, never an OCR vote."""
         positions = []
+        size = (frame.shape[1], frame.shape[0])
+        after_outage = False
         if self.previous_time is not None:
             gap = frame_time - self.previous_time
             reconnected = connection != self.connection
@@ -351,8 +360,8 @@ class PassageReader:
                     if position and frame_time - position.seen_at <= limit:
                         positions.append(position)
                 self.tracker = PassageTracker(self.settings.occlusion_seconds)
-                if gap > limit:
-                    self.stationary.clear()
+                after_outage = gap > limit
+        self.stationary = [item for item in self.stationary if item.present(frame, after_outage=after_outage)]
         self.previous_time = frame_time
         self.previous_size = size
         self.connection = connection
@@ -432,8 +441,7 @@ class PassageReader:
                 and self.previous_size == (width, height) and self.previous_time is not None
                 and self.settings.occlusion_seconds < frame_time - self.previous_time <= 2)
         pending = [t for t in self.visible if t.candidate and not t.recorded] if slow else []
-        before_gap = self._resume(frame_time, (width, height), connection)
-        self.stationary = [item for item in self.stationary if item.present(frame)]
+        before_gap = self._resume(frame_time, frame, connection)
         self.visible = self.tracker.update([*boxes, *isolated], frame_time, appeared_at, width, height,
                                            read_plate, set(isolated))
         saved = 0
