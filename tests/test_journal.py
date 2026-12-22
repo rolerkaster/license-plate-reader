@@ -111,6 +111,30 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
             self.process_frame(frame, tick, reading)
         self.assertEqual(len(snapshot_links(await self.entries())), 2)
 
+    async def test_region_change_needs_a_changed_sign_despite_camera_shake_and_blur(self):
+        parked, _ = frame_with_plate("A123BC186")
+        for tick in (0, 1):
+            self.process_frame(parked, tick, PlateReading("А123ВС186", PLATE, .95))
+
+        shifted = np.roll(parked, (1, 1), axis=(0, 1))
+        for tick in (2, 3):
+            self.process_frame(shifted, tick, PlateReading("А123ВС188", (66, 86, 236, 126), .95))
+        blurred = cv2.GaussianBlur(parked, (9, 9), 1.8)
+        for tick in (4, 5):
+            self.process_frame(blurred, tick, PlateReading("А123ВС188", PLATE, .95))
+        entries = await self.entries()
+        self.assertIn("А123ВС 186", entries)
+        self.assertNotIn("А123ВС 188", entries)
+
+        replacement, _ = frame_with_plate("A123BC188")
+        for tick in (6, 7):
+            self.process_frame(replacement, tick, PlateReading("А123ВС188", PLATE, .95))
+        entries = await self.entries()
+        self.assertEqual(len(snapshot_links(entries)), 2)
+        self.assertIn("А123ВС 188", entries)
+        self.assertIn(self.date_at(6), entries)
+        self.assertIn(self.date_at(8), entries)
+
     def date_at(self, tick: int) -> str:
         return datetime.fromtimestamp(self.started_at + tick).strftime("%d.%m.%Y %H:%M:%S")
 

@@ -95,6 +95,18 @@ class PassageTest(unittest.TestCase):
         self.assertEqual((row.camera_id, row.camera_name, row.plate, row.appeared_at, row.read_at),
                          ("entrance", "Въезд", "А123ВС77", 100.25, 100.625))
 
+    def test_parked_car_is_recorded_once_across_detection_gaps_and_region_misreads(self):
+        frame = np.zeros((300, 400, 3), np.uint8)
+        cv2.rectangle(frame, (200, 100), (299, 199), (140, 140, 140), -1)
+        cv2.putText(frame, "A123BC186", (230, 170), cv2.FONT_HERSHEY_SIMPLEX, .26, (0, 0, 0))
+        reader = self.readers["entrance"]
+        for second in range(19):
+            plate = {0: "А123ВС186", 5: "А123ВС188", 17: "А123ВС186"}.get(second)
+            self.scene.detections = {CAR: PlateReading(plate, CAR_PLATE.box, .95)} if plate else {}
+            for ts in (second, second + .5):
+                reader.process(frame, ts, ts, lambda t=ts: t, self.observations.append)
+        self.assertEqual([row.plate for row in self.observations], ["А123ВС186"])
+
     def test_journal_keeps_a_sharp_original_when_confirming_frames_have_close_scores(self):
         car = (100, 50, 390, 285)
         box = (145, 190, 345, 230)

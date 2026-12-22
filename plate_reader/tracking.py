@@ -75,6 +75,13 @@ class ConfirmedPosition:
     seen_at: float
 
 
+def correlation(reference: np.ndarray, current: np.ndarray) -> float:
+    # A flat patch has no identifying detail, even if OpenCV returns a perfect match.
+    if not reference.size or cv2.meanStdDev(reference)[1][0, 0] < 12:
+        return 0
+    return float(cv2.matchTemplate(current, reference, cv2.TM_CCOEFF_NORMED)[0, 0])
+
+
 @dataclass(frozen=True, eq=False)
 class PlatePatch:
     """A small in-memory reference for checking a stationary sign between analyses."""
@@ -90,17 +97,26 @@ class PlatePatch:
             crop = cv2.resize(crop, (120, 32), interpolation=cv2.INTER_AREA)
         return cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
 
-    def matches(self, frame: np.ndarray) -> bool:
+    def aligned(self, frame: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Allow small camera vibrations without searching outside this patch."""
         current = self.sample(frame, self.box)
-        # Compare the region separately so a similar body cannot mask its change.
-        split = round(.7 * self.gray.shape[1])
-        for part in (slice(None, split), slice(split, None)):
-            ref = self.gray[:, part]
-            if not ref.size or cv2.meanStdDev(ref)[1][0, 0] < 12:
-                return False
-            if cv2.matchTemplate(current[:, part], ref, cv2.TM_CCOEFF_NORMED)[0, 0] < .97:
-                return False
-        return True
+        margin = min(2, min(self.gray.shape) // 6)
+        if not margin:
+            return self.gray, current
+        ref = self.gray[margin:-margin, margin:-margin]
+        scores = cv2.matchTemplate(current, ref, cv2.TM_CCOEFF_NORMED)
+        x, y = cv2.minMaxLoc(scores)[3]
+        return ref, current[y:y + ref.shape[0], x:x + ref.shape[1]]
+
+    def matches(self, frame: np.ndarray) -> bool:
+        return min(self.part_scores(self.gray, self.sample(frame, self.box))) >= .97
+
+    @staticmethod
+    def part_scores(reference: np.ndarray, current: np.ndarray) -> tuple[float, float]:
+        # Compare the region separately so the rest of the sign cannot mask its change.
+        split = round(.7 * reference.shape[1])
+        return (correlation(reference[:, :split], current[:, :split]),
+                correlation(reference[:, split:], current[:, split:]))
 
 
 @dataclass(frozen=True)
@@ -111,16 +127,24 @@ class StationaryPassage:
     sign: PlatePatch
     vehicle: PlatePatch | None
 
+    def vehicle_matches(self, frame: np.ndarray) -> bool:
+        body = self.vehicle
+        return body is not None and correlation(body.gray, body.sample(frame, body.box)) >= .97
+
+    def likely_misread(self, frame: np.ndarray, text: str) -> bool:
+        if len(text) != len(self.text) or sum(a != b for a, b in zip(text, self.text)) != 1:
+            return False
+        number, region = self.sign.part_scores(*self.sign.aligned(frame))
+        # Blur affects the entire sign. A local change may be a real new digit.
+        if abs(number - region) > .06:
+            return False
+        threshold = .88 if self.vehicle_matches(frame) else .93
+        return min(number, region) >= threshold
+
     def present(self, frame: np.ndarray) -> bool:
         # Compare fixed camera coordinates, never a fresh detector crop.
         # A missed detection is not an exit if the car or sign is still there.
-        for patch, threshold in ((self.vehicle, .95), (self.sign, .85)):
-            if patch is None or cv2.meanStdDev(patch.gray)[1][0, 0] < 12:
-                continue
-            current = patch.sample(frame, patch.box)
-            if cv2.matchTemplate(current, patch.gray, cv2.TM_CCOEFF_NORMED)[0, 0] >= threshold:
-                return True
-        return False
+        return self.vehicle_matches(frame) or correlation(*self.sign.aligned(frame)) >= .85
 
 
 @dataclass
@@ -343,6 +367,11 @@ class PassageReader:
                            if overlap(item.sign.box, sign.box) < STATIONARY_PLATE_OVERLAP]
         self.stationary.append(StationaryPassage(reading.text, sign, vehicle))
 
+    def _stationary_at(self, box: Box) -> StationaryPassage | None:
+        signs = [item for item in self.stationary
+                 if overlap(item.sign.box, box) >= STATIONARY_PLATE_OVERLAP]
+        return signs[0] if len(signs) == 1 else None
+
     def detect_vehicles(self, frame: np.ndarray) -> list[Box]:
         boxes = self.models.vehicles(frame)
         area = self.focus.get(self.camera.id) if self.focus else None
@@ -409,17 +438,25 @@ class PassageReader:
                                            read_plate, set(isolated))
         saved = 0
         for track in self.visible:
+            if (track.recorded and not track.plate_only and track.confirmed_patch
+                    and track.confirmed_patch.matches(frame)):
+                continue
+            reading = read_plate(track.box)
+            stationary = self._stationary_at(reading.box) if reading else None
+            if reading and stationary and stationary.likely_misread(frame, reading.text):
+                # Hide a disputed label without starting a replacement's clock.
+                track.confirmed_patch = None
+                if not track.recorded:
+                    track.candidate = None
+                continue
             if track.recorded:
-                if not track.plate_only and track.confirmed_patch and track.confirmed_patch.matches(frame):
-                    continue
-                current = read_plate(track.box)
-                if not current or not track.candidate:
+                if not reading or not track.candidate:
                     # Keep the journal identity through an occlusion, but never
                     # put the old label on a different, unreadable car.
                     track.confirmed_patch = None
                     continue
-                if current.text == track.candidate.text:
-                    self._remember(track, frame, current)
+                if reading.text == track.candidate.text:
+                    self._remember(track, frame, reading)
                     continue
                 # Another sign can occupy the same pixels between sparse frames.
                 # Hide the old label but avoid a duplicate after a single misread.
@@ -430,7 +467,6 @@ class PassageReader:
             matches = [item for item in before_gap if overlap(item.box, track.box) >= STATIONARY_OVERLAP]
             if len(matches) == 1:
                 track.prior_confirmation = matches[0]
-            reading = read_plate(track.box)
             if reading is None:
                 continue
             if pending:
@@ -454,15 +490,13 @@ class PassageReader:
                 track.candidate = candidate
             candidate.count += 1
             candidate.last_seen = frame_time
-            if candidate.count >= self.settings.confirmation_frames:
-                same_sign = any(item.text == reading.text and
-                                overlap(item.sign.box, reading.box) >= STATIONARY_PLATE_OVERLAP
-                                for item in self.stationary)
-                if same_sign or (track.prior_confirmation and candidate.text == track.prior_confirmation.text):
-                    self._remember(track, frame, reading)
-                    continue
+            if candidate.count < self.settings.confirmation_frames:
+                continue
+            same_sign = stationary and stationary.text == reading.text
+            same_track = track.prior_confirmation and candidate.text == track.prior_confirmation.text
+            if not (same_sign or same_track):
                 save(Recognition(self.camera.id, self.camera.name, candidate.text, track.appeared_at,
                                  read_clock(), candidate.snapshot))
-                self._remember(track, frame, reading)
                 saved += 1
+            self._remember(track, frame, reading)
         return saved
