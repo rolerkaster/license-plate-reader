@@ -17,6 +17,7 @@ from .reading import Box, PlateReading
 STATIONARY_OVERLAP = 0.85
 RECONNECT_WINDOW = 60
 SAME_PLATE_OVERLAP = 0.4
+STATIONARY_PLATE_OVERLAP = 0.65
 
 
 class RecognitionBackend(Protocol):
@@ -100,6 +101,26 @@ class PlatePatch:
             if cv2.matchTemplate(current[:, part], ref, cv2.TM_CCOEFF_NORMED)[0, 0] < .97:
                 return False
         return True
+
+
+@dataclass(frozen=True)
+class StationaryPassage:
+    """Visual evidence for a saved passage, independent of detector track IDs."""
+
+    text: str
+    sign: PlatePatch
+    vehicle: PlatePatch | None
+
+    def present(self, frame: np.ndarray) -> bool:
+        # Compare fixed camera coordinates, never a fresh detector crop.
+        # A missed detection is not an exit if the car or sign is still there.
+        for patch, threshold in ((self.vehicle, .95), (self.sign, .85)):
+            if patch is None or cv2.meanStdDev(patch.gray)[1][0, 0] < 12:
+                continue
+            current = patch.sample(frame, patch.box)
+            if cv2.matchTemplate(current, patch.gray, cv2.TM_CCOEFF_NORMED)[0, 0] >= threshold:
+                return True
+        return False
 
 
 @dataclass
@@ -283,6 +304,7 @@ class PassageReader:
 
     def reset(self) -> None:
         self.tracker = PassageTracker(self.settings.occlusion_seconds)
+        self.stationary: list[StationaryPassage] = []
         self.visible: list[Track] = []
         self.previous_time: float | None = None
         self.previous_size: tuple[int, int] | None = None
@@ -304,11 +326,22 @@ class PassageReader:
                         position = ConfirmedPosition(track.box, track.candidate.text, track.last_seen)
                     if position and frame_time - position.seen_at <= limit:
                         positions.append(position)
-                self.reset()
+                self.tracker = PassageTracker(self.settings.occlusion_seconds)
+                if gap > limit:
+                    self.stationary.clear()
         self.previous_time = frame_time
         self.previous_size = size
         self.connection = connection
         return positions
+
+    def _remember(self, track: Track, frame: np.ndarray, reading: PlateReading) -> None:
+        sign = PlatePatch(reading.box, PlatePatch.sample(frame, reading.box))
+        track.confirmed_patch = sign
+        track.recorded = True
+        vehicle = None if track.plate_only else PlatePatch(track.box, PlatePatch.sample(frame, track.box))
+        self.stationary = [item for item in self.stationary
+                           if overlap(item.sign.box, sign.box) < STATIONARY_PLATE_OVERLAP]
+        self.stationary.append(StationaryPassage(reading.text, sign, vehicle))
 
     def detect_vehicles(self, frame: np.ndarray) -> list[Box]:
         boxes = self.models.vehicles(frame)
@@ -371,6 +404,7 @@ class PassageReader:
                 and self.settings.occlusion_seconds < frame_time - self.previous_time <= 2)
         pending = [t for t in self.visible if t.candidate and not t.recorded] if slow else []
         before_gap = self._resume(frame_time, (width, height), connection)
+        self.stationary = [item for item in self.stationary if item.present(frame)]
         self.visible = self.tracker.update([*boxes, *isolated], frame_time, appeared_at, width, height,
                                            read_plate, set(isolated))
         saved = 0
@@ -385,7 +419,7 @@ class PassageReader:
                     track.confirmed_patch = None
                     continue
                 if current.text == track.candidate.text:
-                    track.confirmed_patch = PlatePatch(current.box, PlatePatch.sample(frame, current.box))
+                    self._remember(track, frame, current)
                     continue
                 # Another sign can occupy the same pixels between sparse frames.
                 # Hide the old label but avoid a duplicate after a single misread.
@@ -421,12 +455,14 @@ class PassageReader:
             candidate.count += 1
             candidate.last_seen = frame_time
             if candidate.count >= self.settings.confirmation_frames:
-                track.confirmed_patch = PlatePatch(reading.box, PlatePatch.sample(frame, reading.box))
-                if track.prior_confirmation and candidate.text == track.prior_confirmation.text:
-                    track.recorded = True
+                same_sign = any(item.text == reading.text and
+                                overlap(item.sign.box, reading.box) >= STATIONARY_PLATE_OVERLAP
+                                for item in self.stationary)
+                if same_sign or (track.prior_confirmation and candidate.text == track.prior_confirmation.text):
+                    self._remember(track, frame, reading)
                     continue
                 save(Recognition(self.camera.id, self.camera.name, candidate.text, track.appeared_at,
                                  read_clock(), candidate.snapshot))
-                track.recorded = True
+                self._remember(track, frame, reading)
                 saved += 1
         return saved

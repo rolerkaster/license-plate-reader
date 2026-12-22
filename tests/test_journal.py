@@ -90,6 +90,27 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         return response.text
 
+    async def test_detector_gaps_keep_one_parked_passage_until_the_space_is_empty(self):
+        frame, _ = frame_with_plate("A123BC186")
+        reading = PlateReading("А123ВС186", PLATE, .95)
+        for tick in (0, 1):
+            self.process_frame(frame, tick, reading)
+        for tick in range(2, 72):
+            self.process_frame(frame, tick, vehicle_visible=False)
+        for tick in (72, 73):
+            self.process_frame(frame, tick, reading)
+
+        entries = await self.entries()
+        self.assertEqual(len(snapshot_links(entries)), 1)
+        self.assertIn("А123ВС 186", entries)
+        self.assertIn(self.date_at(2), entries)
+
+        for tick in (74, 75, 76):
+            self.process_frame(np.zeros_like(frame), tick, vehicle_visible=False)
+        for tick in (77, 78):
+            self.process_frame(frame, tick, reading)
+        self.assertEqual(len(snapshot_links(await self.entries())), 2)
+
     def date_at(self, tick: int) -> str:
         return datetime.fromtimestamp(self.started_at + tick).strftime("%d.%m.%Y %H:%M:%S")
 
