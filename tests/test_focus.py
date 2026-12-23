@@ -120,7 +120,8 @@ class FocusWebTest(unittest.IsolatedAsyncioTestCase):
             transport=httpx.ASGITransport(app), base_url="http://127.0.0.1"))
         url = "/camera-focus"
         page = await client.get("/")
-        self.assertIn("Зона поиска", page.text)
+        diagnostics = page.text.split('<details class="diagnostics">')[1].split("</details>")[0]
+        self.assertIn("Зона поиска для дальних машин", diagnostics)
         form = {"action": "set", "camera": "gate", "left": .25, "top": .75, "right": .5, "bottom": 1}
         self.assertEqual((await client.post(url, data=form)).status_code, 400)
         self.assertEqual((await client.post(url, data=dict(form, csrf="invalid"))).status_code, 400)

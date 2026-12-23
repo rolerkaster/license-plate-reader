@@ -2,7 +2,7 @@ const monitorView = document.getElementById('monitor');
 const entries = document.getElementById('entries');
 const refreshError = document.getElementById('refresh-error');
 const cards = new Map(Array.from(document.querySelectorAll('[data-camera]'), card => [card.dataset.camera, card]));
-const page = Number(new URLSearchParams(location.search).get('page')) || 1;
+const filters = document.querySelector('.filters');
 const preview = document.getElementById('preview');
 const photo = preview.querySelector('.photo.number');
 const vehiclePhoto = preview.querySelector('.photo.vehicle');
@@ -14,7 +14,7 @@ const unavailable = photo.querySelector('span');
 const previous = document.getElementById('previous');
 const next = document.getElementById('next');
 const compact = matchMedia('(max-width: 1050px)');
-let lastEntries = null;
+let lastEntries = entries.innerHTML;
 let selectedId = null;
 let autoPreview = true;
 
@@ -29,6 +29,7 @@ function selectRecord(row) {
   preview.querySelector('.plate').textContent = plate.textContent;
   document.getElementById('camera-name').textContent = camera.textContent;
   document.getElementById('appeared').textContent = appeared.textContent;
+  document.getElementById('appearance-hint').hidden = !appeared.hasAttribute('data-unknown');
   document.getElementById('read').textContent = read.textContent;
   photo.href = row.querySelector('.snapshot:not(.vehicle)').href;
   const vehicle = row.querySelector('.snapshot.vehicle');
@@ -143,6 +144,65 @@ function canRefreshEntries() {
   return !entries.contains(document.activeElement) || document.activeElement.matches('.snapshot');
 }
 
+let searchTimer;
+let entriesRevision = 0;
+let loadingEntries = false;
+let entriesFailed = false;
+let camerasFailed = false;
+
+async function loadEntries(search = false) {
+  const revision = ++entriesRevision;
+  loadingEntries = true;
+  try {
+    const response = await get('/entries' + location.search);
+    const rows = await response.text();
+    if (revision !== entriesRevision) return;
+    entriesFailed = false;
+    if (rows === lastEntries || (!search && !canRefreshEntries())) return;
+    const focused = document.activeElement.closest('tr[data-id]')?.dataset.id;
+    entries.innerHTML = rows;
+    lastEntries = rows;
+    syncPreview();
+    if (focused) {
+      entries.querySelector('tr[data-id="' + focused + '"] .snapshot')?.focus({preventScroll: true});
+    }
+  } catch {
+    if (revision === entriesRevision) entriesFailed = true;
+  } finally {
+    if (revision === entriesRevision) loadingEntries = false;
+    refreshError.hidden = !entriesFailed && !camerasFailed;
+  }
+}
+
+function applyFilters() {
+  clearTimeout(searchTimer);
+  searchTimer = null;
+  const url = new URL(location.href);
+  url.search = '';
+  for (const [name, value] of new FormData(filters)) {
+    if (value) url.searchParams.set(name, value);
+  }
+  history.replaceState(history.state, '', url);
+  loadEntries(true);
+}
+
+filters.elements.plate.addEventListener('input', () => {
+  // Ignore responses for the previous value even during the typing delay.
+  entriesRevision++;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(applyFilters, 250);
+});
+filters.addEventListener('submit', event => {
+  event.preventDefault();
+  applyFilters();
+});
+monitorView.addEventListener('click', event => {
+  if (!event.target.closest('[data-reset-filters]') || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  for (const field of filters.querySelectorAll('input, select')) field.value = '';
+  applyFilters();
+});
+
 let fpsRevision = 0;
 for (const [camera, card] of cards) {
   const picker = card.querySelector('.fps-mode');
@@ -174,11 +234,12 @@ async function refresh() {
   try {
     if (!monitorView.hidden && !document.hidden) {
       const revision = fpsRevision;
-      const results = [get('/camera-status').then(response => response.json())];
-      if (page <= 1 && canRefreshEntries()) {
-        results.push(get('/entries' + location.search).then(response => response.text()));
+      const page = Number(new URLSearchParams(location.search).get('page')) || 1;
+      if (page <= 1 && !searchTimer && !loadingEntries && canRefreshEntries()) {
+        loadEntries();
       }
-      const [cameras, rows] = await Promise.all(results);
+      const response = await get('/camera-status');
+      const cameras = await response.json();
       for (const camera of cameras) {
         const card = cards.get(camera.id);
         if (!card) continue;
@@ -195,7 +256,7 @@ async function refresh() {
         }
         const focusButton = card.querySelector('.focus-open');
         if (focusButton) focusButton.dataset.area = JSON.stringify(camera.focus);
-        const diagnostics = card.querySelector('.diagnostics');
+        const diagnostics = card.querySelector('.diagnostics dl');
         if (diagnostics) {
           diagnostics.querySelector('.input-rate').textContent = camera.input_fps.toFixed(1) + ' кадр/с';
           const requested = diagnostics.querySelector('.requested-rate');
@@ -214,20 +275,12 @@ async function refresh() {
           if (!errors.hidden) errors.querySelector('dd').textContent = camera.analysis_errors + ' · ' + camera.last_analysis_error;
         }
       }
-      if (rows !== undefined && rows !== lastEntries && canRefreshEntries()) {
-        const focused = document.activeElement.closest('tr[data-id]')?.dataset.id;
-        entries.innerHTML = rows;
-        lastEntries = rows;
-        syncPreview();
-        if (focused) {
-          entries.querySelector('tr[data-id="' + focused + '"] .snapshot')?.focus({preventScroll: true});
-        }
-      }
-      refreshError.hidden = true;
+      camerasFailed = false;
     }
   } catch (error) {
-    refreshError.hidden = false;
+    camerasFailed = true;
   } finally {
+    refreshError.hidden = !entriesFailed && !camerasFailed;
     setTimeout(refresh, 2000);
   }
 }

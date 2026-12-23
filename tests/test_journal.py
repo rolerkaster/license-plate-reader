@@ -140,6 +140,7 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         entries = await self.entries()
         self.assertIn("А123ВС 77", entries)
         self.assertIn("<td>Въезд</td>", entries)
+        self.assertNotIn("data-unknown", entries)
         self.assertRegex(entries, rf'{re.escape(self.date_at(1))}</td>\s+'
                                   rf'<td[^>]*>{re.escape(self.date_at(5))}</td>')
         (snapshot_url,) = snapshot_links(entries)
@@ -170,6 +171,7 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         entries = await self.entries()
         self.assertIn("Х456МТ 196", entries)
         self.assertIn("<td>Въезд</td>", entries)
+        self.assertIn("data-unknown", entries)
         self.assertRegex(entries, rf'Не установлено</td>\s+'
                                   rf'<td[^>]*>{re.escape(self.date_at(3))}</td>')
 

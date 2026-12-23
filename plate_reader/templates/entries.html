@@ -7,14 +7,14 @@
 </div>
 <div class="panel table-scroll">
   <table>
-    <thead><tr><th>Номер</th><th>Камера</th><th>Появление</th><th aria-sort="descending">Чтение ↓</th><th>Снимки</th></tr></thead>
+    <thead><tr><th>Номер</th><th>Камера</th><th title="Первый кадр, на котором обнаружили автомобиль в начале проезда">Появление</th><th aria-sort="descending">Чтение ↓</th><th>Снимки</th></tr></thead>
     <tbody>
       {% for record in records %}
       {% set snapshot = url_for('snapshot', record_id=record.id) %}
       <tr data-id="{{ record.id }}">
         <td><span class="plate">{{ record.plate | plate }}</span></td>
         <td>{{ record.camera_name }}</td>
-        <td class="date">{{ record.appeared_at | local_date }}</td>
+        <td class="date"{% if record.appeared_at is none %} data-unknown title="Не удалось определить начало проезда"{% endif %}>{{ record.appeared_at | local_date }}</td>
         <td class="date">{{ record.read_at | local_date }}</td>
         <td>
           {% if record.has_vehicle %}
@@ -35,7 +35,7 @@
 {% elif page > 1 %}
 <p class="panel empty">На этой странице нет записей.</p>
 {% elif args.plate or args.camera or args.since or args.until %}
-<p class="panel empty">По этим фильтрам записей нет. <a href="{{ url_for('index') }}">Сбросить фильтры</a></p>
+<p class="panel empty">По этим фильтрам записей нет. <a data-reset-filters href="{{ url_for('index') }}">Сбросить фильтры</a></p>
 {% else %}
 <p class="panel empty">Записей пока нет. Здесь появятся подтверждённые номера и снимки.</p>
 {% endif %}

@@ -96,6 +96,7 @@ tr[aria-current] { background: #ecf2ff; box-shadow: inset 4px 0 var(--accent); }
 
 #preview { width: min(94%, 420px); padding: 1.3rem; }
 #preview::backdrop { background: #0e172999; }
+#appearance-hint { margin-bottom: 1.25rem; }
 #preview .plate { font-size: clamp(1.6rem, 2.2vw, 2rem); }
 .close { background: transparent; color: var(--muted); font: 24px/1 system-ui, sans-serif; padding: 3px 8px; }
 .close:hover { background: #f2f5fb; }
@@ -268,14 +269,11 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; padding: .1rem .3
   .feed-bar select { padding: 0 .15rem; font-size: .79rem; }
 }
 
-.camera-tools { grid-column: 1 / -1; width: 100%; }
-.camera-tools:empty { display: none; }
-.focus-open { float: right; gap: .35rem; padding: .3rem .1rem; font-size: .85rem; font-weight: 500; }
+.focus-open { gap: .35rem; padding: .3rem .1rem; font-size: .85rem; font-weight: 500; }
 .focus-open:not([data-area="null"]) { color: var(--accent); }
 .focus-open:not([data-area="null"])::after {
   content: ''; width: .44rem; height: .44rem; border-radius: 50%; background: currentColor;
 }
-.focus-open + .diagnostics summary { max-width: calc(100% - 8.5rem); }
 #focus-dialog { width: min(940px, 96%); max-height: 94dvh; padding: clamp(1rem, 2vw, 1.5rem); }
 #focus-dialog::backdrop { background: #0c1937a3; }
 #focus-dialog p, .focus-info { font-size: .94rem; color: var(--muted); }
