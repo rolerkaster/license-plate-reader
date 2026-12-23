@@ -135,10 +135,6 @@ syncPreview();
 
 async function get(path, headers = {}) {
   const response = await fetch(path, {headers, cache: 'no-store', signal: AbortSignal.timeout(6000)});
-  if (response.redirected) {
-    location.assign(response.url);
-    throw new Error('Сеанс завершён');
-  }
   if (!response.ok && response.status !== 304) throw new Error('Журнал недоступен');
   return response;
 }

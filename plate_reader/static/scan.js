@@ -154,10 +154,6 @@ async function scanFile(file) {
       method: 'POST', body: file, signal: controller.signal,
       headers: {'X-CSRF-Token': zone.dataset.csrf}
     });
-    if (response.redirected) {
-      location.assign(response.url);
-      return;
-    }
     if (response.status === 413) throw new Error(tooLarge);
     if (response.status === 409) throw new Error('Уже идёт проверка. Повторите через несколько секунд.');
     if (response.status === 415) throw new Error('Формат файла не поддерживается.');

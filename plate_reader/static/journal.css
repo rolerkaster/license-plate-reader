@@ -28,9 +28,8 @@ button:disabled { opacity: .45; cursor: default; }
 .top-content, .heading, .cameras, .actions, .section-heading, .controls, dl div {
   display: flex; align-items: center; gap: 1rem;
 }
-.top-content, .heading, .section-heading, .controls, dl div { justify-content: space-between; }
+.heading, .section-heading, .controls, dl div { justify-content: space-between; }
 .top-content { min-height: 70px; gap: clamp(2rem, 5vw, 5rem); }
-.top-content form { margin-left: auto; }
 .tabs, .tabs a, .quiet { display: flex; align-items: center; }
 .tabs { align-self: stretch; gap: 1.9rem; }
 .tabs a {
@@ -102,14 +101,6 @@ dd { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywh
 .controls { border-top: 1px solid var(--line); padding-top: 1.15rem; gap: .55rem; }
 .controls button { flex: 1; padding-inline: 4px; font-size: .9rem; background: white; color: var(--accent); border-color: var(--line); }
 .controls button:enabled:hover { background: #eef3ff; }
-.login-page { display: grid; place-items: center; padding: 1rem; min-height: 100vh; }
-.login-panel {
-  width: min(100%, 27rem); padding: clamp(1.4rem,4vw,2.4rem); display: grid; gap: 1.15rem;
-  box-shadow: 0 16px 48px #233c730d;
-}
-.login-panel .brand { margin-bottom: 1.2rem; }
-.login-panel button { margin-top: .55rem; }
-.login-panel h1 { font-size: 1.6rem; }
 
 @media (min-width: 1051px) {
   .workspace:has(#preview[open]) { grid-template-columns: minmax(0, 1fr) 31%; }
@@ -226,9 +217,8 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; padding: .1rem .3
   .scan { margin-block: 1.7rem; }
   .scan .privacy { align-items: start; }
   .scan-panel { margin-block: 1.2rem; }
-  .top-content { flex-wrap: wrap; gap: 0; padding-top: .8rem; }
-  .top-content:not(:has(.tabs)) { padding-bottom: .8rem; }
-  .tabs { order: 3; width: 100%; height: 50px; justify-content: center; gap: 1.4rem; margin-top: .5rem; }
+  .top-content { gap: 1rem; }
+  .tabs { gap: 1rem; }
   .tabs a { font-size: .9rem; gap: .35rem; }
   .brand { width: 32px; height: 32px; }
   .quiet { padding-inline: 5px; }

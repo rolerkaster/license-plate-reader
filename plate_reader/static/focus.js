@@ -127,7 +127,6 @@
     pending = remove.disabled = apply.disabled = close.disabled = true;
     try {
       const response = await fetch(form.action, {method: 'POST', body: data, signal: AbortSignal.timeout(6000)});
-      if (response.redirected) return location.assign(response.url);
       const result = await response.json();
       if (!response.ok) return showMessage(result.detail || 'Не удалось сохранить зону.', true);
       button.dataset.area = JSON.stringify(result.focus);

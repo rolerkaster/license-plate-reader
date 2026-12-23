@@ -18,7 +18,7 @@ from plate_reader.models import PlateReading
 from plate_reader.preview import Preview
 from plate_reader.streams import CameraWorker, Frame, Overlay, mjpeg_frames
 from plate_reader.tracking import PassageReader
-from plate_reader.web import Operator, create_app
+from plate_reader.web import create_app
 
 
 class Car:
@@ -478,16 +478,12 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
             worker.start()
         self.addCleanup(stop.set)
         self.addCleanup(allow_analysis.set)
-        operator, password = Operator.temporary()
-        app = create_app(journal, operator, lambda: [w.status() for w in workers.values()], previews=workers)
+        app = create_app(journal, lambda: [w.status() for w in workers.values()], previews=workers)
         client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="http://127.0.0.1"))
         first, second = "/frame.jpg?camera=a", "/frame.jpg?camera=b"
-        self.assertEqual((await client.get(first)).status_code, 302)
-        login = await client.get("/login")
-        csrf = login.text.split('name="csrf" value="')[1].split('"')[0]
-        await client.post("/login", data={"username": "operator", "password": password, "csrf": csrf})
         page = await client.get("/")
+        self.assertEqual(page.status_code, 200)
         self.assertNotIn("private", page.text)
         self.assertIn(first, page.text)
         self.assertIn(second, page.text)

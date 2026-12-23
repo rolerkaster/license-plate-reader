@@ -13,14 +13,13 @@ from unittest.mock import patch
 import cv2
 import httpx
 import numpy as np
-from werkzeug.security import generate_password_hash
 
 from plate_reader.__main__ import maintenance
 from plate_reader.config import load_settings
 from plate_reader.journal import Journal
 from plate_reader.models import Box, PlateReading
 from plate_reader.tracking import PassageReader, Recognition
-from plate_reader.web import Operator, create_app
+from plate_reader.web import create_app
 
 PILOT_CONFIG = Path(__file__).resolve().parents[1] / "config.example.json"
 CAR = (20, 20, 280, 150)
@@ -28,25 +27,12 @@ PLATE = (65, 85, 235, 125)
 
 
 def journal_client(journal: Journal) -> httpx.AsyncClient:
-    operator = Operator(generate_password_hash("test password"), "testing key")
-    app = create_app(journal, operator, list)
+    app = create_app(journal, list)
     return httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1")
-
-
-def page_csrf(page: httpx.Response) -> str:
-    match = re.search(r'name="csrf" value="([^"]+)"', page.text)
-    assert match is not None
-    return match.group(1)
 
 
 def snapshot_links(page_html: str) -> list[str]:
     return re.findall(r'href="([^"]+/snapshots/[0-9]+\.jpg)"', page_html)
-
-
-async def login_operator(test: unittest.TestCase, client: httpx.AsyncClient) -> None:
-    csrf = page_csrf(await client.get("/login"))
-    response = await client.post("/login", data={"username": "operator", "password": "test password", "csrf": csrf})
-    test.assertEqual(response.status_code, 302)
 
 
 def frame_with_plate(text: str) -> tuple[np.ndarray, np.ndarray]:
@@ -77,7 +63,6 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
         settings = load_settings(PILOT_CONFIG)
         self.reader = PassageReader(settings.cameras[0], self.scene, settings)
         self.client = await self.enterAsyncContext(journal_client(self.journal))
-        await login_operator(self, self.client)
         self.started_at = int(time())
 
     def process_frame(self, frame: np.ndarray, tick: int, reading: PlateReading | None = None,
@@ -209,7 +194,6 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
                        (time(), b"old"))
         Journal(path).append(Recognition("a", "Въезд", "Х456МТ196", None, time(), b"new", b"car"))
         client = await self.enterAsyncContext(journal_client(Journal(path)))
-        await login_operator(self, client)
         rows = (await client.get("/entries")).text
         self.assertNotIn("/snapshots/1.jpg?vehicle", rows)
         self.assertIn("/snapshots/2.jpg?vehicle=1", rows)
@@ -223,7 +207,6 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
         journal = Journal(directory / "journal.sqlite3")
         journal.append(Recognition("entrance", "Въезд", "А123ВС77", now - 60, now, b"sample jpeg", b"car"))
         client = await self.enterAsyncContext(journal_client(journal))
-        await login_operator(self, client)
 
         with patch("plate_reader.journal.time", return_value=now + 30 * 86400 - 1) as clock:
             rows = await client.get("/entries")
@@ -253,7 +236,6 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
         journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, earlier.timestamp(), b"read too early"))
         journal.append(Recognition("entrance", "Въезд", "А123ВС77", reading.timestamp(), later.timestamp(), b"read too late"))
         client = await self.enterAsyncContext(journal_client(journal))
-        await login_operator(self, client)
 
         filters = {"plate": "a123bc 77", "camera": "entrance",
                    "since": since.isoformat(timespec="minutes"), "until": until.isoformat(timespec="minutes")}
@@ -266,38 +248,31 @@ class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(links), 1)
                 self.assertEqual((await client.get(links[0])).content, b"match")
 
-    async def test_session_protects_journal_and_logout(self):
+    async def test_local_journal_and_snapshots_open_without_sign_in(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(directory / "journal.sqlite3")
-        journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, time(), b"sample jpeg"))
+        journal.append(Recognition("entrance", "Въезд", "А123ВС77", None, time(), b"sample jpeg", b"car"))
         client = await self.enterAsyncContext(journal_client(journal))
         for path in ("/", "/entries", "/camera-status", "/snapshots/1.jpg", "/snapshots/1.jpg?vehicle=1"):
-            response = await client.get(path)
-            self.assertEqual(response.status_code, 302)
-            self.assertEqual(response.headers["location"], "/login")
+            with self.subTest(path=path):
+                response = await client.get(path)
+                self.assertEqual(response.status_code, 200)
+                self.assertNotIn("set-cookie", response.headers)
+                self.assertEqual(response.headers["cache-control"], "no-store")
+                self.assertEqual(response.headers["cross-origin-resource-policy"], "same-origin")
 
-        login = await client.get("/login")
-        self.assertEqual(login.headers["cache-control"], "no-store")
-        self.assertIn("httponly", login.headers["set-cookie"].lower())
-        self.assertIn("samesite=strict", login.headers["set-cookie"].lower())
+        page = await client.get("/")
+        self.assertIn("А123ВС 77", page.text)
+        self.assertNotIn("Выйти", page.text)
         self.assertEqual((await client.get("/static/journal.css")).status_code, 200)
-        self.assertEqual((await client.get("/login", headers={"Host": "example.org"})).status_code, 400)
-        self.assertEqual((await client.post("/login", data={"csrf": "invalid"})).status_code, 400)
-        self.assertEqual((await client.post("/login", data={"padding": "x" * 17_000})).status_code, 413)
-
-        await login_operator(self, client)
-        status = await client.get("/camera-status")
-        self.assertEqual(status.json(), [])
-        self.assertEqual((await client.post("/logout")).status_code, 400)
-        csrf = page_csrf(await client.get("/"))
-        logout = await client.post("/logout", files={"csrf": (None, csrf)})
-        self.assertEqual(logout.status_code, 302)
-        self.assertEqual((await client.get("/camera-status")).headers["location"], "/login")
+        self.assertEqual((await client.get("/", headers={"Host": "example.org"})).status_code, 400)
+        self.assertEqual((await client.get("/login")).status_code, 404)
+        self.assertEqual((await client.post("/login")).status_code, 404)
+        self.assertEqual((await client.post("/logout")).status_code, 404)
 
     async def test_pagination_links_keep_filters(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
         client = await self.enterAsyncContext(journal_client(Journal(directory / "journal.sqlite3")))
-        await login_operator(self, client)
 
         index = await client.get("/", params={"page": 2, "plate": "А123ВС", "camera": "entrance"})
         match = re.search(r'href="([^"]+)">Назад', index.text)

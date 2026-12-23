@@ -12,7 +12,7 @@ from plate_reader.focus import CameraFocus, FocusArea
 from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
 from plate_reader.tracking import PassageReader
-from plate_reader.web import Operator, create_app
+from plate_reader.web import create_app
 
 
 class WideRoad:
@@ -110,28 +110,22 @@ class FocusTest(unittest.TestCase):
 
 
 class FocusWebTest(unittest.IsolatedAsyncioTestCase):
-    async def test_only_operator_can_change_focus_of_a_configured_camera(self):
+    async def test_changing_camera_focus_requires_a_valid_form_without_sign_in(self):
         directory = Path(self.enterContext(TemporaryDirectory()))
-        operator, password = Operator.temporary()
         focus = CameraFocus(directory / "areas.json")
         status = {"id": "gate", "name": "Въезд", "state": "starting"}
-        app = create_app(Journal(directory / "journal.db"), operator, lambda: [status],
+        app = create_app(Journal(directory / "journal.db"), lambda: [status],
                          previews={"gate": object()}, focus=focus)
         client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="http://127.0.0.1"))
         url = "/camera-focus"
-        self.assertEqual((await client.post(url)).status_code, 302)
-
-        def token(page):
-            return page.text.split('name="csrf" value="')[1].split('"')[0]
-
-        login = await client.get("/login")
-        await client.post("/login", data={"username": "operator", "password": password, "csrf": token(login)})
         page = await client.get("/")
         self.assertIn("Зона поиска", page.text)
         form = {"action": "set", "camera": "gate", "left": .25, "top": .75, "right": .5, "bottom": 1}
         self.assertEqual((await client.post(url, data=form)).status_code, 400)
-        form["csrf"] = token(page)
+        self.assertEqual((await client.post(url, data=dict(form, csrf="invalid"))).status_code, 400)
+        self.assertEqual((await client.post(url, data={"padding": "x" * 17_000})).status_code, 413)
+        form["csrf"] = page.text.split('name="csrf" value="')[1].split('"')[0]
         self.assertEqual((await client.post(url, data=dict(form, camera="bad"))).status_code, 404)
         for value in ("nan", "inf", "1.5", ".2", ""):
             self.assertEqual((await client.post(url, data=dict(form, bottom=value))).status_code, 400)

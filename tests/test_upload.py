@@ -14,7 +14,7 @@ from plate_reader.journal import Journal
 from plate_reader.models import PlateReading
 from plate_reader.proposals import sign_windows
 from plate_reader.uploads import frame_readings
-from plate_reader.web import Operator, create_app
+from plate_reader.web import create_app
 
 
 def plate_image() -> np.ndarray:
@@ -100,19 +100,14 @@ class UploadTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
         journal = Journal(self.folder / "journal.sqlite3")
-        operator, password = Operator.temporary()
         self.models = CloseUp()
-        app = create_app(journal, operator, list, models=self.models, settings=Settings(()))
+        app = create_app(journal, list, models=self.models, settings=Settings(()))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app), base_url="http://127.0.0.1"))
-        self.assertEqual((await self.client.post("/recognize", content=b"test")).status_code, 302)
-        page = await self.client.get("/login")
-        csrf = page.text.split('name="csrf" value="')[1].split('"')[0]
-        await self.client.post("/login", data={"username": "operator", "password": password, "csrf": csrf})
         page = await self.client.get("/")
         self.assertIn('data-max-bytes="209715200"', page.text)
         self.assertIn("до 200 МиБ", page.text)
-        self.headers = {"X-CSRF-Token": page.text.split('name="csrf" value="')[1].split('"')[0]}
+        self.headers = {"X-CSRF-Token": page.text.split('data-csrf="')[1].split('"')[0]}
 
     async def test_conflicting_readings_at_the_same_position_are_not_two_cars(self):
         car = (5, 65, 230, 160)

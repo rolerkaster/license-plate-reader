@@ -1,7 +1,6 @@
 import argparse
 import json
 import logging
-from getpass import getpass
 from os import cpu_count
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
@@ -17,7 +16,7 @@ from .focus import CameraFocus
 from .journal import Journal
 from .models import DEVICES, OCR_MODELS, RecognitionModels
 from .streams import CameraWorker, validate_stream_credentials
-from .web import Operator, create_app
+from .web import create_app
 
 log = logging.getLogger("plate_reader")
 
@@ -45,20 +44,13 @@ def maintenance(journal: Journal, workers: list[CameraWorker], stop: Event) -> N
 
 
 def serve(args: argparse.Namespace) -> None:
-    operator_path = args.data_dir / "operator.json"
     settings = load_settings(args.config)
     validate_stream_credentials(settings)
-    if operator_path.is_file():
-        operator = Operator.load(operator_path)
-    else:
-        operator, password = Operator.temporary()
-        print(f"Временный вход на этот запуск · operator  {password}", flush=True)
-        print("Для постоянного пароля используйте init-operator. Журнал сохраняется на диске.", flush=True)
     journal = Journal(args.data_dir / "journal.sqlite3")
     models = load_models(args, settings)
     focus = CameraFocus(args.data_dir / "camera-focus.json")
     workers = [CameraWorker(camera, settings, models, journal, focus=focus) for camera in settings.cameras]
-    app = create_app(journal, operator, lambda: [worker.status() for worker in workers],
+    app = create_app(journal, lambda: [worker.status() for worker in workers],
                      previews={w.camera.id: w for w in workers}, focus=focus, models=models, settings=settings)
     stop = Event()
     caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
@@ -77,19 +69,6 @@ def serve(args: argparse.Namespace) -> None:
             caretaker.join(timeout=10)
         for worker in workers:
             worker.join()
-
-
-def add_operator(data_dir: Path) -> None:
-    path = data_dir / "operator.json"
-    if path.exists():
-        raise ValueError("Учётная запись operator уже создана.")
-    password = getpass("Пароль для пользователя operator: ")
-    if len(password) < 8:
-        raise ValueError("Укажите пароль длиной от 8 символов.")
-    if getpass("Повторите пароль: ") != password:
-        raise ValueError("Введённые пароли различаются.")
-    Operator.create(path, password)
-    print("Учётная запись operator создана.")
 
 
 def assess_file(args: argparse.Namespace) -> None:
@@ -116,7 +95,6 @@ def main() -> None:
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
     parser.add_argument("--config", type=Path, default=Path("config.json"))
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("init-operator", help="Создать учётную запись оператора")
     live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
     live.add_argument("--port", type=int, default=8080)
     evaluation = commands.add_parser("assess", help="Проверить распознавание на размеченной записи")
@@ -136,9 +114,7 @@ def main() -> None:
     # HTTPX request logs include the ZoneMinder stream URL and its token.
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:
-        if args.command == "init-operator":
-            add_operator(args.data_dir)
-        elif args.command == "serve":
+        if args.command == "serve":
             serve(args)
         else:
             assess_file(args)
