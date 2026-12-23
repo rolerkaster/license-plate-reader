@@ -25,7 +25,7 @@ button:disabled { opacity: .45; cursor: default; }
 
 .layout { width: min(1260px, 92%); margin: auto; }
 .top { background: white; border-bottom: 1px solid var(--line); }
-.top-content, .brand, .heading, .cameras, .actions, .section-heading, .controls, dl div {
+.top-content, .heading, .cameras, .actions, .section-heading, .controls, dl div {
   display: flex; align-items: center; gap: 1rem;
 }
 .top-content, .heading, .section-heading, .controls, dl div { justify-content: space-between; }
@@ -39,8 +39,7 @@ button:disabled { opacity: .45; cursor: default; }
 }
 .tabs a[aria-current] { border-color: currentColor; }
 .tabs a[aria-current], .tabs a:hover { color: var(--accent); }
-.brand { font-size: 1.25rem; letter-spacing: -.025em; gap: .7rem; }
-.brand svg { color: #2853d9; }
+.brand { color: var(--accent); }
 .quiet { color: var(--muted); background: transparent; gap: .55rem; padding: 7px 10px; font-size: .92rem; }
 .quiet:hover, .secondary:hover { background: #edf2fb; color: var(--accent); }
 .secondary { background: white; color: var(--accent); border-color: var(--line); }
@@ -59,10 +58,6 @@ button:disabled { opacity: .45; cursor: default; }
 .diagnostics { grid-column: 1 / -1; color: var(--muted); font-size: .85rem; }
 .diagnostics summary { cursor: pointer; padding: .3rem 0; width: fit-content; }
 .diagnostics summary:hover, .diagnostics[open] summary { color: var(--accent); }
-.interruptions:not(:empty) {
-  display: inline-block; font-size: .79rem; font-weight: 600; text-align: center;
-  min-width: 1.4em; padding-inline: .35em; border-radius: 1em; background: #fff0d6; color: #964003;
-}
 .diagnostics dl { border-top: 1px solid var(--line); padding-top: .65rem; margin: .25rem 0; gap: .45rem; }
 .diagnostics dt { font-size: inherit; }
 .diagnostics dd { color: #192339; max-width: 62%; }
@@ -135,7 +130,6 @@ dd { font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywh
 }
 @media (max-width: 740px) {
   .top-content { min-height: 58px; }
-  .brand { font-size: 1.07rem; }
   .section-heading .hint { display: none; }
   thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   table, tbody { display: block; }
@@ -236,7 +230,7 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; padding: .1rem .3
   .top-content:not(:has(.tabs)) { padding-bottom: .8rem; }
   .tabs { order: 3; width: 100%; height: 50px; justify-content: center; gap: 1.4rem; margin-top: .5rem; }
   .tabs a { font-size: .9rem; gap: .35rem; }
-  .brand svg { width: 32px; height: 32px; }
+  .brand { width: 32px; height: 32px; }
   .quiet { padding-inline: 5px; }
   .feeds .camera { flex-basis: 100%; }
   .feed { max-height: none; }

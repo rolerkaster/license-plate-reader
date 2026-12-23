@@ -71,7 +71,7 @@ function addReading(result) {
   label.textContent = result.plate;
   row.append(label);
   if (result.vehicle) row.append(readingPhoto(result.vehicle, 'Автомобиль в кадре', result.plate));
-  row.append(readingPhoto(result.jpeg, 'Госномер', result.plate));
+  row.append(readingPhoto(result.jpeg, 'Снимок номера', result.plate));
   if (result.seconds !== null) {
     const time = document.createElement('button');
     time.className = 'timestamp';

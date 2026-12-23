@@ -1,5 +1,5 @@
 <div class="feed">
-  <img hidden draggable="false" alt="{{ camera.name }} · распознавание госномеров" data-src="{{ url_for('frame').include_query_params(camera=camera.id) }}">
+  <img hidden draggable="false" alt="{{ camera.name }} · распознавание номеров" data-src="{{ url_for('frame').include_query_params(camera=camera.id) }}">
   <span class="feed-message">Ожидание кадра</span>
   <canvas class="markers" aria-hidden="true"></canvas>
   <span class="outage" role="status" hidden></span>

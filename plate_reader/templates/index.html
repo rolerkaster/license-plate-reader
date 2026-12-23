@@ -54,7 +54,7 @@
         {% endif %}
         {% if camera.input_fps is defined %}
         <details class="diagnostics">
-          <summary>Диагностика <span class="interruptions" title="Сбои подключения">{% if camera.reconnects %}{{ camera.reconnects }}{% endif %}</span></summary>
+          <summary>Диагностика</summary>
           <dl>
             <div><dt>Кадр камеры</dt><dd class="source-size">—</dd></div>
             <div><dt>Кадр в браузере</dt><dd class="browser-size">—</dd></div>
@@ -72,6 +72,8 @@
             <div><dt>Анализ кадра</dt><dd class="analysis-delay">—</dd></div>
             <div><dt>Машин в кадре</dt><dd class="detected-count">—</dd></div>
             <div><dt>Номеров подтверждено</dt><dd class="confirmed-count">—</dd></div>
+            <div><dt>Состояние камеры</dt><dd><span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span></dd></div>
+            <div><dt>Количество сбоев связи</dt><dd class="interruptions">{{ camera.reconnects }}</dd></div>
             <div><dt>Последний сбой связи</dt><dd class="last-failure">{{ camera.last_failure or 'Сбоев не было' }}</dd></div>
             <div class="analysis-errors" {% if not camera.analysis_errors %}hidden{% endif %}>
               <dt>Ошибки анализа</dt><dd>{{ camera.analysis_errors }} · {{ camera.last_analysis_error }}</dd>
@@ -89,7 +91,7 @@
   </div>
   <h2 class="journal-title">Журнал проездов</h2>
   <form method="get" class="panel filters" action="{{ url_for('index') }}">
-    <label>Госномер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
+    <label>Номер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
     <label>Камера
       <select name="camera">
         <option value="">Все камеры</option>

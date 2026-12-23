@@ -158,15 +158,15 @@ async function refresh() {
       for (const camera of cameras) {
         const card = cards.get(camera.id);
         if (!card) continue;
-        const state = card.querySelector('.state');
-        state.dataset.state = camera.state;
-        state.textContent = camera.label;
+        for (const state of card.querySelectorAll('.state')) {
+          state.dataset.state = camera.state;
+          state.textContent = camera.label;
+        }
         card.querySelector('.performance').textContent = camera.performance;
         const focusButton = card.querySelector('.focus-open');
         if (focusButton) focusButton.dataset.area = JSON.stringify(camera.focus);
         const diagnostics = card.querySelector('.diagnostics');
         if (diagnostics) {
-          diagnostics.querySelector('.interruptions').textContent = camera.reconnects || '';
           diagnostics.querySelector('.input-rate').textContent = camera.input_fps.toFixed(1) + ' кадр/с';
           const requested = diagnostics.querySelector('.requested-rate');
           if (requested) requested.textContent = camera.requested_fps + ' кадр/с';
@@ -177,6 +177,7 @@ async function refresh() {
             Number.isFinite(camera.analysis_ms) ? camera.analysis_ms.toFixed(1) + ' мс' : '—';
           diagnostics.querySelector('.detected-count').textContent = camera.detections?.total ?? '—';
           diagnostics.querySelector('.confirmed-count').textContent = camera.detections?.confirmed ?? '—';
+          diagnostics.querySelector('.interruptions').textContent = camera.reconnects;
           diagnostics.querySelector('.last-failure').textContent = camera.last_failure || 'Сбоев не было';
           const errors = diagnostics.querySelector('.analysis-errors');
           errors.hidden = !camera.analysis_errors;

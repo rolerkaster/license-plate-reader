@@ -552,6 +552,10 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(recovered["reconnects"], 2)
         self.assertIn("HTTP 503", recovered["last_failure"])
         self.assertEqual(uninterrupted["reconnects"], 0)
+        page = (await client.get("/")).text
+        self.assertEqual(page.count("<summary>Диагностика</summary>"), 2)
+        for camera in (recovered, uninterrupted):
+            self.assertIn(f'<dt>Количество сбоев связи</dt><dd class="interruptions">{camera["reconnects"]}</dd>', page)
         self.assertGreater(uninterrupted["input_fps"], uninterrupted["analysis_fps"])
         self.assertGreater(uninterrupted["preview_fps"], uninterrupted["analysis_fps"])
 

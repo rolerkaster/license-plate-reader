@@ -7,7 +7,7 @@
 </div>
 <div class="panel table-scroll">
   <table>
-    <thead><tr><th>Госномер</th><th>Камера</th><th>Появление</th><th aria-sort="descending">Чтение ↓</th><th>Снимки</th></tr></thead>
+    <thead><tr><th>Номер</th><th>Камера</th><th>Появление</th><th aria-sort="descending">Чтение ↓</th><th>Снимки</th></tr></thead>
     <tbody>
       {% for record in records %}
       {% set snapshot = url_for('snapshot', record_id=record.id) %}
