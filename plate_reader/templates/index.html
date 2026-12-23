@@ -145,7 +145,7 @@
 </main>
 {% if has_focus %}{% include 'focus.html' %}{% endif %}
 {% if can_upload %}<script src="{{ url_for('static', path='/scan.js') }}" defer></script>{% endif %}
-<script src="{{ url_for('static', path='/journal.js') }}" defer></script>
+<script src="{{ url_for('static', path='/journal.js') }}?v=2" defer></script>
 {% if has_previews %}<script src="{{ url_for('static', path='/feeds.js') }}" defer></script>{% endif %}
 {% if has_focus %}<script src="{{ url_for('static', path='/focus.js') }}" defer></script>{% endif %}
 {% endblock %}

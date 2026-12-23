@@ -25,8 +25,9 @@ class JournalBrowserTest(unittest.TestCase):
         directory = Path(self.enterContext(TemporaryDirectory(ignore_cleanup_errors=True)))
         journal = Journal(directory / "journal.sqlite3")
         image = cv2.imencode(".jpg", np.zeros((20, 40, 3), np.uint8))[1].tobytes()
-        for plate in ("М155МК186", "А123ВС77"):
-            journal.append(Recognition("1", "Въезд", plate, None, time(), image))
+        for plate in ("М155МК186", "А123ВС77", *["А456ВС77"] * 8):
+            camera = ("1", "Въезд") if "155" in plate else ("2", "Выезд")
+            journal.append(Recognition(*camera, plate, None, time(), image, image))
         app = create_app(journal, list)
 
         @app.get("/test.js")
@@ -74,12 +75,43 @@ class JournalBrowserTest(unittest.TestCase):
                   check(!rows().length, 'empty results');
                   document.querySelector('#entries a').click();
                   await wait(300);
-                  check(!field.value && !location.search && rows().length === 2, 'reset');
+                  check(!field.value && !location.search && rows().length === 10, 'reset');
                   field.value = '155';
                   field.dispatchEvent(new Event('input', {bubbles: true}));
                   document.querySelector('.filters a').click();
                   await wait(500);
-                  check(!field.value && !location.search && rows().length === 2, 'reset while typing');
+                  check(!field.value && !location.search && rows().length === 10, 'reset while typing');
+                  // The camera previews occupy the space above the journal on the live page.
+                  document.querySelector('.heading').style.minHeight = '100vh';
+                  const form = field.form;
+                  form.scrollIntoView();
+                  const top = form.getBoundingClientRect().top;
+                  const stable = () => Math.abs(form.getBoundingClientRect().top - top) < 1;
+                  field.focus({preventScroll: true});
+                  field.value = '999';
+                  form.requestSubmit();
+                  await wait(400);
+                  check(!rows().length && stable(), 'jump to cameras on empty results');
+                  document.querySelector('.filters a').click();
+                  await wait(400);
+                  check(rows().length === 10 && stable(), 'jump on reset');
+                  const retained = rows()[9];
+                  const change = async (control, value) => {
+                    control.value = value;
+                    control.dispatchEvent(new Event('change', {bubbles: true}));
+                    await wait(600);
+                  };
+                  await change(form.elements.camera, '1');
+                  check(rows().length === 1 && stable(), 'camera');
+                  check(rows()[0] === retained, 'replaced matching row');
+                  await change(form.elements.since, '2099-01-01T00:00');
+                  check(!rows().length && stable(), 'since');
+                  await change(form.elements.since, '');
+                  check(rows().length === 1 && stable(), 'clear since');
+                  await change(form.elements.until, '2000-01-01T00:00');
+                  check(!rows().length && stable(), 'until');
+                  await change(form.elements.until, '');
+                  check(rows().length === 1 && stable(), 'clear until');
                   document.body.dataset.result = 'passed';
                 })().catch(error => document.body.dataset.result = error.message);
             """, media_type="application/javascript")
@@ -103,7 +135,7 @@ class JournalBrowserTest(unittest.TestCase):
                 page = subprocess.check_output([
                     os.environ["JOURNAL_CHROME"], "--headless", "--disable-gpu", "--no-first-run",
                     "--disable-background-networking",
-                    f"--user-data-dir={directory / 'profile'}", "--virtual-time-budget=5000", "--dump-dom",
+                    f"--user-data-dir={directory / 'profile'}", "--virtual-time-budget=12000", "--dump-dom",
                     f"http://127.0.0.1:{sock.getsockname()[1]}/?page=2",
                 ], timeout=30)
             finally:

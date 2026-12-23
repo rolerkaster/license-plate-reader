@@ -14,7 +14,7 @@ const unavailable = photo.querySelector('span');
 const previous = document.getElementById('previous');
 const next = document.getElementById('next');
 const compact = matchMedia('(max-width: 1050px)');
-let lastEntries = entries.innerHTML;
+let lastEntries = null;
 let selectedId = null;
 let autoPreview = true;
 
@@ -150,6 +150,44 @@ let loadingEntries = false;
 let entriesFailed = false;
 let camerasFailed = false;
 
+function updateResults(html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const nextResults = template.content;
+  // Keep the filters in place when a short result would clamp the page's scroll position.
+  const top = entries.getBoundingClientRect().top;
+  entries.style.minHeight = window.scrollY > 0 && top > 0
+    ? Math.max(0, document.documentElement.clientHeight - top) + 'px' : '';
+
+  const body = entries.querySelector('tbody');
+  const incoming = nextResults.querySelector('tbody');
+  if (!body || !incoming) {
+    entries.replaceChildren(nextResults);
+    return;
+  }
+
+  // Journal records are immutable. Reuse matching rows and their loaded snapshots.
+  const rows = Array.from(incoming.rows);
+  const wanted = new Set(rows.map(row => row.dataset.id));
+  for (const row of Array.from(body.rows)) {
+    if (!wanted.has(row.dataset.id)) row.remove();
+  }
+  // Both lists are sorted by reading time and ID, so retained rows stay in order.
+  for (const [index, row] of rows.entries()) {
+    const current = body.rows.item(index);
+    if (current?.dataset.id !== row.dataset.id) body.insertBefore(row, current);
+  }
+  entries.querySelector('.count').textContent = body.rows.length;
+  const pagination = entries.querySelector('.pagination');
+  const links = nextResults.querySelector('.pagination');
+  if (links) {
+    if (pagination) pagination.replaceWith(links);
+    else entries.append(links);
+  } else {
+    pagination?.remove();
+  }
+}
+
 async function loadEntries(search = false) {
   const revision = ++entriesRevision;
   loadingEntries = true;
@@ -160,7 +198,7 @@ async function loadEntries(search = false) {
     entriesFailed = false;
     if (rows === lastEntries || (!search && !canRefreshEntries())) return;
     const focused = document.activeElement.closest('tr[data-id]')?.dataset.id;
-    entries.innerHTML = rows;
+    updateResults(rows);
     lastEntries = rows;
     syncPreview();
     if (focused) {
@@ -191,6 +229,9 @@ filters.elements.plate.addEventListener('input', () => {
   entriesRevision++;
   clearTimeout(searchTimer);
   searchTimer = setTimeout(applyFilters, 250);
+});
+filters.addEventListener('change', event => {
+  if (event.target !== filters.elements.plate) applyFilters();
 });
 filters.addEventListener('submit', event => {
   event.preventDefault();

@@ -73,7 +73,7 @@ input, select { width: 100%; color: #192339; font-size: 1rem; background: white;
 .actions { gap: 1.1rem; }
 .actions a { font-weight: 600; text-decoration: none; }
 .actions a:hover { text-decoration: underline; }
-.workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; overflow-anchor: none; }
 .section-heading { min-height: 2rem; margin-bottom: .8rem; }
 .count { display: inline-block; font-size: .85rem; padding: 2px 8px; margin-left: .3rem; border-radius: 8px; background: #e6ecfa; }
 .hint, dt, th { color: var(--muted); font-size: .88rem; }
