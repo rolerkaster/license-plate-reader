@@ -1,3 +1,4 @@
+import argparse
 import re
 import sqlite3
 import unittest
@@ -14,7 +15,7 @@ import cv2
 import httpx
 import numpy as np
 
-from plate_reader.__main__ import maintenance
+from plate_reader.__main__ import maintenance, vpn_interface
 from plate_reader.config import load_settings
 from plate_reader.journal import Journal
 from plate_reader.models import Box, PlateReading
@@ -184,6 +185,25 @@ class PassageJournalTest(unittest.IsolatedAsyncioTestCase):
 
 
 class JournalAccessTest(unittest.IsolatedAsyncioTestCase):
+    def test_vpn_requires_a_private_address_and_explicit_subnet(self):
+        for value in ("0.0.0.0/0", "0.0.0.0/32", "8.8.8.8/24", "10.0.0.1"):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                vpn_interface(value)
+
+    async def test_vpn_limits_journal_to_its_host_and_client_subnet(self):
+        folder = Path(self.enterContext(TemporaryDirectory()))
+        app = create_app(Journal(folder / "journal.sqlite3"), list, vpn=vpn_interface("10.0.0.1/22"))
+        url = "http://10.0.0.1:8080"
+        transport = httpx.ASGITransport(app, client=("10.0.3.8", 51300))
+        async with httpx.AsyncClient(transport=transport, base_url=url) as client:
+            self.assertEqual((await client.get("/")).status_code, 200)
+            self.assertEqual((await client.get("/", headers={"Host": "example.org"})).status_code, 400)
+        outside = httpx.ASGITransport(app, client=("10.0.4.1", 51300))
+        async with httpx.AsyncClient(transport=outside, base_url=url) as client:
+            for path in ("/", "/camera-status", "/static/journal.css", "/frame.jpg"):
+                result = await client.get(path, headers={"X-Forwarded-For": "10.0.3.8"})
+                self.assertEqual(result.status_code, 403)
+
     async def test_existing_database_keeps_plate_and_only_shows_car_for_new_records(self):
         path = Path(self.enterContext(TemporaryDirectory())) / "журнал.sqlite3"
         with closing(sqlite3.connect(path)) as db, db:

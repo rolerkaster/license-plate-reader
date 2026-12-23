@@ -120,7 +120,7 @@ function step(direction) {
 previous.addEventListener('click', () => step(-1));
 next.addEventListener('click', () => step(1));
 document.addEventListener('keydown', event => {
-  if (monitorView.hidden || !preview.open || event.target.closest('form') || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (monitorView.hidden || !preview.open || event.target.closest('form, select') || event.altKey || event.ctrlKey || event.metaKey) return;
   if (event.key === 'Escape') dismiss();
   if (event.key === 'ArrowLeft') step(-1);
   if (event.key === 'ArrowRight') step(1);
@@ -143,9 +143,37 @@ function canRefreshEntries() {
   return !entries.contains(document.activeElement) || document.activeElement.matches('.snapshot');
 }
 
+let fpsRevision = 0;
+for (const [camera, card] of cards) {
+  const picker = card.querySelector('.fps-mode');
+  if (!picker) continue;
+  const error = card.querySelector('.fps-error');
+  picker.dataset.saved = picker.value;
+  picker.addEventListener('change', async () => {
+    picker.disabled = true;
+    error.hidden = true;
+    try {
+      const response = await fetch(picker.dataset.url, {
+        method: 'POST',
+        body: new URLSearchParams({camera, fps: picker.value, csrf: picker.dataset.csrf}),
+        signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new Error();
+      picker.dataset.saved = picker.value;
+    } catch {
+      picker.value = picker.dataset.saved;
+      error.hidden = false;
+    } finally {
+      fpsRevision++;
+      picker.disabled = false;
+    }
+  });
+}
+
 async function refresh() {
   try {
     if (!monitorView.hidden && !document.hidden) {
+      const revision = fpsRevision;
       const results = [get('/camera-status').then(response => response.json())];
       if (page <= 1 && canRefreshEntries()) {
         results.push(get('/entries' + location.search).then(response => response.text()));
@@ -159,6 +187,12 @@ async function refresh() {
           state.textContent = camera.label;
         }
         card.querySelector('.performance').textContent = camera.performance;
+        const picker = card.querySelector('.fps-mode');
+        if (picker && !picker.disabled && revision === fpsRevision) {
+          const mode = String(camera.fps_mode ?? 'auto');
+          if (picker.value !== mode) picker.value = mode;
+          picker.dataset.saved = mode;
+        }
         const focusButton = card.querySelector('.focus-open');
         if (focusButton) focusButton.dataset.area = JSON.stringify(camera.focus);
         const diagnostics = card.querySelector('.diagnostics');

@@ -16,7 +16,7 @@ import cv2
 import httpx
 import numpy as np
 
-from .config import Camera, Settings
+from .config import FPS_CHOICES, Camera, Settings
 from .focus import CameraFocus
 from .journal import Journal
 from .models import RecognitionModels
@@ -32,6 +32,7 @@ VPN_CONNECT_TIMEOUT = 4
 VPN_RETRY_LIMIT = 4
 MAX_OVERLAY_AGE = 0.4
 MAX_STATIONARY_AGE = 1.5
+PREVIEW_JITTER = 0.030  # Allow slightly less than one frame at 30 FPS.
 
 
 @dataclass(frozen=True)
@@ -94,6 +95,52 @@ def zoneminder_auth(client: httpx.Client, login_url: str | None) -> dict[str, st
 
 def request_limit(settings: Settings) -> int:
     return min(settings.max_fps or 30, max(settings.preview_fps, ceil(settings.analysis_fps)))
+
+
+class AutoRate:
+    """Measure delivered frames independently for each ZoneMinder connection."""
+
+    PROBE_SECONDS = 60
+
+    def __init__(self, ceiling: int):
+        self.ceiling = ceiling
+        self.last_probe: float | None = None
+        self.probe_delay = self.PROBE_SECONDS
+        self.window_start: float | None = None
+        self.frames = 0
+        self.healthy_since = 0.0
+
+    def lower(self, fps: int, now: float) -> int:
+        # A camera with a lower native rate shouldn't reopen every minute.
+        if self.last_probe is not None and now - self.last_probe < 30:
+            self.probe_delay = min(self.probe_delay * 2, 600)
+        self.last_probe = None
+        return max(1, fps // 2)
+
+    def observe(self, fps: int, now: float, *, restart: bool) -> int:
+        if restart or self.window_start is None:
+            self.window_start = self.healthy_since = now
+            self.frames = 0
+            return fps
+        self.frames += 1
+        elapsed = now - self.window_start
+        if elapsed < 12:
+            return fps
+        delivered = self.frames / elapsed
+        self.window_start = now
+        self.frames = 0
+        if delivered < fps * 0.55:
+            return self.lower(fps, now)
+        if delivered < fps * 0.8:
+            self.healthy_since = now
+            return fps
+        if self.last_probe is not None and now - self.last_probe >= 30:
+            self.probe_delay = self.PROBE_SECONDS
+            self.last_probe = None
+        if fps < self.ceiling and now - self.healthy_since >= self.probe_delay:
+            self.last_probe = now
+            return min(self.ceiling, fps * 2)
+        return fps
 
 
 def http_frames(camera: Camera, settings: Settings, *, fps: int | None = None) -> Generator[CameraImage, None, None]:
@@ -193,7 +240,7 @@ def stream_error(error: Exception) -> str:
 
 class CameraWorker:
     def __init__(self, camera: Camera, settings: Settings, models: RecognitionModels, journal: Journal,
-                 *, focus: CameraFocus | None = None):
+                 *, focus: CameraFocus | None = None, fps: int | None = None):
         self.camera = camera
         self.settings = settings
         self.reader = PassageReader(camera, models, settings, focus=focus)
@@ -206,7 +253,9 @@ class CameraWorker:
         self.problem = ""
         self.last_frame_at = 0.0
         self.reconnects = 0
-        self.requested_fps = None if camera.rtsp_env else request_limit(settings)
+        self.fps_mode = fps if fps in FPS_CHOICES else None
+        self.auto_rate = AutoRate(request_limit(settings))
+        self.requested_fps = None if camera.rtsp_env else (self.fps_mode or self.auto_rate.ceiling)
         self.last_failure = ""
         self.analysis_errors = 0
         self.last_analysis_error = ""
@@ -217,6 +266,15 @@ class CameraWorker:
         self.delays: deque[float] = deque(maxlen=50)
         self.threads = [Thread(target=self.capture, daemon=True, name=f"capture-{camera.id}"),
                         Thread(target=self.recognize, daemon=True, name=f"recognition-{camera.id}")]
+
+    def set_fps(self, fps: int | None) -> None:
+        with self.changed_frame:
+            if fps == self.fps_mode:
+                return
+            self.fps_mode = fps
+            if not self.camera.rtsp_env:
+                self.auto_rate = AutoRate(request_limit(self.settings))
+                self.requested_fps = fps or self.auto_rate.ceiling
 
     def start(self) -> None:
         for thread in self.threads:
@@ -237,13 +295,16 @@ class CameraWorker:
         while not self.stop_event.is_set():
             generation += 1
             stable_since = None
-            next_preview = 0.0
-            interval = 1 / self.settings.preview_fps
+            next_preview = None
+            preview_limit = None
             problem = "Поток прерван."
             unreachable = False
+            switching = False
+            with self.changed_frame:
+                active_fps = self.requested_fps
             frames = (rtsp_frames(environ[self.camera.rtsp_env], self.settings.stream_timeout_seconds)
                       if self.camera.rtsp_env
-                      else http_frames(self.camera, self.settings, fps=self.requested_fps))
+                      else http_frames(self.camera, self.settings, fps=active_fps))
             try:
                 for captured in frames:
                     if self.stop_event.is_set():
@@ -251,18 +312,33 @@ class CameraWorker:
                     image = captured.image
                     received_tick = monotonic()
                     with self.changed_frame:
+                        restart = stable_since is None or received_tick - self.last_frame_at > STALE_AFTER
+                        if active_fps and self.fps_mode is None and active_fps == self.requested_fps:
+                            self.requested_fps = self.auto_rate.observe(active_fps, received_tick, restart=restart)
+                        if active_fps != self.requested_fps:
+                            switching = True
+                            break
                         if stable_since is None:
                             log.info("%s · поток доступен · %d×%d", self.camera.name, image.shape[1], image.shape[0])
                             self.problem = ""
-                        if stable_since is None or received_tick - self.last_frame_at > STALE_AFTER:
+                        if restart:
                             stable_since = received_tick
                         self.latest = Frame(image, time(), received_tick, generation)
                         self.received.append((received_tick, len(captured.jpeg) if captured.jpeg else 0))
-                        if received_tick >= next_preview:
+                        limit = self.fps_mode or self.settings.preview_fps
+                        if preview_limit != limit:
+                            preview_limit = limit
+                            next_preview = None
+                        if next_preview is None or received_tick >= next_preview:
                             labels = self.overlay.for_frame(received_tick, image) if self.overlay else ()
                             self._preview = Preview(image, labels, captured.jpeg)
                             self.preview_at.append(received_tick)
-                            next_preview = max(next_preview + interval, received_tick + interval * 0.5)
+                            # Keep a fixed schedule through jitter. Reset after a long pause.
+                            interval = 1 / limit
+                            if next_preview is None or received_tick - next_preview > interval + PREVIEW_JITTER:
+                                next_preview = received_tick + interval - PREVIEW_JITTER
+                            else:
+                                next_preview += interval
                         self.last_frame_at = received_tick
                         self.state = "live"
                         self.changed_frame.notify_all()
@@ -275,35 +351,38 @@ class CameraWorker:
             finally:
                 frames.close()
                 with self.changed_frame:
+                    switching = switching or active_fps != self.requested_fps
                     self.latest = None
-                    self._preview = None
+                    if not switching:
+                        self._preview = None
                     self.overlay = None
                     self.received.clear()
                     self.preview_at.clear()
                     self.processed.clear()
                     self.delays.clear()
-                    self.state = "reconnecting"
-                    if not self.stop_event.is_set():
+                    self.state = "connecting" if switching else "reconnecting"
+                    if not switching and not self.stop_event.is_set():
                         self.reconnects += 1
                         self.last_failure = f"{datetime.now():%d.%m %H:%M:%S} · {problem}"
-                    self.problem = problem
+                    self.problem = "" if switching else problem
                     self.changed_frame.notify_all()
             if self.stop_event.is_set():
                 break
+            if switching:
+                backoff = 1
+                continue
             # A missing VPN route warrants a prompt retry. HTTP errors, auth
             # failures and broken streams still get the full server backoff.
             delay = min(backoff, VPN_RETRY_LIMIT) if unreachable else backoff
             log.warning("%s · %s Повтор через %d с · сбоев %d",
                         self.camera.name, problem, delay, self.reconnects)
             self.stop_event.wait(delay)
-            if self.requested_fps and stable_since is not None and not self.stop_event.is_set():
-                # Only change the rate when reconnecting. A failed login or
-                # unavailable VPN tells us nothing about bandwidth.
-                stable_seconds = self.last_frame_at - stable_since
-                if stable_seconds < 10:
-                    self.requested_fps = max(1, self.requested_fps // 2)
-                elif stable_seconds >= 60:
-                    self.requested_fps = min(request_limit(self.settings), self.requested_fps * 2)
+            with self.changed_frame:
+                # Failed logins and missing VPN routes tell us nothing about bandwidth.
+                if (active_fps and active_fps == self.requested_fps and self.fps_mode is None
+                        and stable_since is not None and self.last_frame_at - stable_since < 10
+                        and not self.stop_event.is_set()):
+                    self.requested_fps = self.auto_rate.lower(active_fps, self.last_frame_at)
             backoff = min(backoff * 2, 15)
 
     def wait_for_frame(self, connection: int, after: float) -> Frame | None:
@@ -405,6 +484,7 @@ class CameraWorker:
             state = "stalled" if self.state == "live" and now - self.last_frame_at > STALE_AFTER else self.state
             problem = "Нет свежего кадра. Ждём продолжения потока." if state == "stalled" else self.problem
             reconnects, last_failure = self.reconnects, self.last_failure
+            fps_mode, requested_fps = self.fps_mode, self.requested_fps
             analysis_errors, last_analysis_error = self.analysis_errors, self.last_analysis_error
             received = [(tick, size) for tick, size in self.received if tick >= now - 5]
             input_rate = rate(tick for tick, _ in received)
@@ -423,14 +503,15 @@ class CameraWorker:
                 detections = {"total": len(vehicles), "confirmed": sum(bool(text) for _, text in vehicles)}
         labels = {"stalled": "Задержка видео", "live": "Поток доступен",
                   "connecting": "Подключение", "reconnecting": "Переподключение"}
-        performance = (f"Видео {preview_rate:.1f} кадр/с · анализ {analysis_rate:.1f} кадр/с"
+        performance = (f"Видео {preview_rate:.1f} FPS · анализ {analysis_rate:.1f} FPS"
                        if state == "live" else "")
         if delay is not None and performance:
             performance += f" · до записи {delay * 1000:.0f} мс"
         return {"id": self.camera.id, "name": self.camera.name, "state": state,
                 "detections": detections,
                 "input_fps": input_rate, "preview_fps": preview_rate, "analysis_fps": analysis_rate,
-                "input_mbps": input_mbps, "analysis_ms": analysis_ms, "requested_fps": self.requested_fps,
+                "input_mbps": input_mbps, "analysis_ms": analysis_ms,
+                "fps_mode": fps_mode, "requested_fps": requested_fps,
                 "reconnects": reconnects, "last_failure": last_failure,
                 "analysis_errors": analysis_errors, "last_analysis_error": last_analysis_error,
                 "label": labels[state], "performance": problem or performance}

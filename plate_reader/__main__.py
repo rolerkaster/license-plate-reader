@@ -1,6 +1,7 @@
 import argparse
 import json
 import logging
+from ipaddress import IPv4Interface
 from os import cpu_count
 from pathlib import Path
 from sqlite3 import Error as DatabaseError
@@ -19,6 +20,13 @@ from .streams import CameraWorker, validate_stream_credentials
 from .web import create_app
 
 log = logging.getLogger("plate_reader")
+
+
+def vpn_interface(value: str) -> IPv4Interface:
+    interface = IPv4Interface(value)
+    if "/" not in value or not interface.network.is_private or interface.ip.is_unspecified:
+        raise argparse.ArgumentTypeError("Укажите частный IPv4-адрес VPN с маской подсети.")
+    return interface
 
 
 def load_models(args: argparse.Namespace, settings: Settings) -> RecognitionModels:
@@ -49,8 +57,11 @@ def serve(args: argparse.Namespace) -> None:
     journal = Journal(args.data_dir / "journal.sqlite3")
     models = load_models(args, settings)
     focus = CameraFocus(args.data_dir / "camera-focus.json")
-    workers = [CameraWorker(camera, settings, models, journal, focus=focus) for camera in settings.cameras]
-    app = create_app(journal, lambda: [worker.status() for worker in workers],
+    saved_fps = journal.camera_fps()
+    workers = [CameraWorker(camera, settings, models, journal, focus=focus, fps=saved_fps.get(camera.id))
+               for camera in settings.cameras]
+    host = str(args.vpn.ip) if args.vpn else "127.0.0.1"
+    app = create_app(journal, lambda: [worker.status() for worker in workers], vpn=args.vpn,
                      previews={w.camera.id: w for w in workers}, focus=focus, models=models, settings=settings)
     stop = Event()
     caretaker = Thread(target=maintenance, args=(journal, workers, stop), daemon=True)
@@ -58,8 +69,8 @@ def serve(args: argparse.Namespace) -> None:
         for worker in workers:
             worker.start()
         caretaker.start()
-        log.info("Журнал доступен на http://127.0.0.1:%s/", args.port)
-        uvicorn.run(app, host="127.0.0.1", port=args.port, workers=1, proxy_headers=False,
+        log.info("Журнал доступен на http://%s:%s/", host, args.port)
+        uvicorn.run(app, host=host, port=args.port, workers=1, proxy_headers=False,
                     access_log=False, log_config=None)
     finally:
         stop.set()
@@ -97,6 +108,8 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     live = commands.add_parser("serve", help="Подключить камеры и открыть локальный веб-журнал")
     live.add_argument("--port", type=int, default=8080)
+    live.add_argument("--vpn", type=vpn_interface, metavar="IP/PREFIX",
+                      help="Слушать адрес VPN и принимать запросы только из его подсети")
     evaluation = commands.add_parser("assess", help="Проверить распознавание на размеченной записи")
     evaluation.add_argument("--video", type=Path, required=True)
     evaluation.add_argument("--labels", type=Path, required=True)

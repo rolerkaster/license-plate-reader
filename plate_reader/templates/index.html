@@ -32,7 +32,21 @@
         {% if has_previews %}{% include "feed.html" %}{% endif %}
         <h2>{{ camera.name }}</h2>
         <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
-        <small class="performance">{{ camera.performance }}</small>
+        <div class="camera-stats">
+          <small class="performance">{{ camera.performance }}</small>
+          {% if has_previews and camera.fps_mode is defined %}
+          <label class="fps-picker">FPS
+            <select class="fps-mode" aria-label="Частота кадров · {{ camera.name }}"
+                    data-url="{{ url_for('camera_fps') }}" data-csrf="{{ csrf }}">
+              <option value="auto"{% if camera.fps_mode is none %} selected{% endif %}>Авто</option>
+              {% for fps in fps_choices %}
+              <option value="{{ fps }}"{% if camera.fps_mode == fps %} selected{% endif %}>{{ fps }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <small class="fps-error" role="status" hidden>Не удалось сохранить FPS. Обновите страницу и повторите попытку.</small>
+          {% endif %}
+        </div>
         <div class="camera-tools">
         {% if has_focus %}
         <button type="button" class="focus-open quiet" data-area="{{ camera.focus|tojson }}"

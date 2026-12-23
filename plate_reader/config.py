@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+FPS_CHOICES = (5, 10, 15, 20, 25, 30)
+
 
 @dataclass(frozen=True)
 class Camera:
@@ -23,7 +25,7 @@ class Settings:
     confirmation_frames: int = 2
     occlusion_seconds: float = 1.5
     use_proxy: bool = False
-    preview_fps: int = 20
+    preview_fps: int = 30
     stream_timeout_seconds: int = 15
     max_fps: int | None = None
     vehicle_model: str = "nano"

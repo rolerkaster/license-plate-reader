@@ -1,4 +1,5 @@
 import asyncio
+import re
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import pairwise
@@ -435,7 +436,7 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
     async def test_live_feeds_recover_independently_and_publish_confirmed_plates(self):
         stop, outage = Event(), Event()
         allow_analysis = Event()
-        requested_rates = set()
+        connections = []
         originals = {}
 
         class SlowCar(Car):
@@ -449,7 +450,7 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
 
             def do_GET(self):
                 query = parse_qs(urlsplit(self.path).query)
-                requested_rates.add(query["maxfps"][0])
+                connections.append((query["monitor"][0], query["maxfps"][0]))
                 first = query["monitor"] == ["1"]
                 if first and outage.is_set():
                     self.send_error(503)
@@ -461,7 +462,10 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
                 jpeg = cv2.imencode(".jpg", frame)[1].tobytes()
                 originals[query["monitor"][0]] = jpeg
                 while not stop.wait(0.06) and not (first and outage.is_set()):
-                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
+                    try:
+                        self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n")
+                    except ConnectionError:
+                        return
 
         server = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), ZoneMinder))
         Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
@@ -500,7 +504,7 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(initial.status_code, 200)
         fresh = await client.get(first, headers={"If-None-Match": initial.headers["etag"]})
         self.assertEqual(fresh.status_code, 200)
-        self.assertEqual(requested_rates, {"20"})
+        self.assertCountEqual(connections, [("1", "30"), ("2", "30")])
         allow_analysis.set()
         await wait_for("/entries", "А123ВС 77")
         entries = await wait_for("/entries", "Х456МТ 196")
@@ -554,6 +558,18 @@ class LiveTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(f'<dt>Количество сбоев связи</dt><dd class="interruptions">{camera["reconnects"]}</dd>', page)
         self.assertGreater(uninterrupted["input_fps"], uninterrupted["analysis_fps"])
         self.assertGreater(uninterrupted["preview_fps"], uninterrupted["analysis_fps"])
+
+        before = len(connections)
+        csrf = re.search(r'data-csrf="([^"]+)"', page)[1]
+        result = await client.post("/camera-fps", data={"camera": "b", "fps": "10", "csrf": csrf})
+        self.assertEqual(result.status_code, 200)
+        async with asyncio.timeout(5):
+            while len(connections) == before:
+                await asyncio.sleep(.05)
+        changed = (await wait_for("/camera-status", '"state":"live"', count=2)).json()
+        self.assertEqual(connections[before:], [("2", "10")])
+        self.assertEqual([c["fps_mode"] for c in changed], [None, 10])
+        self.assertEqual([c["reconnects"] for c in changed], [recovered["reconnects"], 0])
 
     def test_short_vpn_stall_recovers_on_the_same_connection(self):
         stop, resume = Event(), Event()

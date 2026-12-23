@@ -38,6 +38,10 @@ class Journal:
                 );
                 CREATE INDEX IF NOT EXISTS recognition_time ON recognitions (read_at);
                 CREATE INDEX IF NOT EXISTS recognition_camera_time ON recognitions (camera_id, read_at);
+                CREATE TABLE IF NOT EXISTS camera_fps (
+                    camera_id TEXT PRIMARY KEY,
+                    fps INTEGER NOT NULL
+                );
             """)
             database.execute("BEGIN IMMEDIATE")
             columns = {row["name"] for row in database.execute("PRAGMA table_info(recognitions)")}
@@ -51,6 +55,18 @@ class Journal:
             database.row_factory = sqlite3.Row
             database.execute("PRAGMA secure_delete = ON")
             yield database
+
+    def camera_fps(self) -> dict[str, int]:
+        with self.connect() as database:
+            return dict(database.execute("SELECT camera_id, fps FROM camera_fps"))
+
+    def set_camera_fps(self, camera_id: str, fps: int | None) -> None:
+        with self.connect() as database:
+            if fps is None:
+                database.execute("DELETE FROM camera_fps WHERE camera_id = ?", (camera_id,))
+            else:
+                database.execute("INSERT OR REPLACE INTO camera_fps (camera_id, fps) VALUES (?, ?)",
+                                 (camera_id, fps))
 
     def append(self, item: Recognition) -> None:
         with self.connect() as database:

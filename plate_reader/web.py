@@ -1,8 +1,10 @@
 import json
 import secrets
+import sqlite3
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, closing
 from datetime import datetime
+from ipaddress import IPv4Interface, IPv4Network, ip_address
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -17,7 +19,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .config import Settings
+from .config import FPS_CHOICES, Settings
 from .focus import CameraFocus, FocusArea
 from .journal import Journal, Search
 from .plates import display_plate, normalize
@@ -35,6 +37,20 @@ def local_date(value: float | None) -> str:
 
 def parse_date(value: str) -> float | None:
     return datetime.fromisoformat(value).timestamp() if value else None
+
+
+class VPNMiddleware:
+    def __init__(self, app: ASGIApp, network: IPv4Network) -> None:
+        self.app = app
+        self.network = network
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            client = scope.get("client")
+            if not client or ip_address(client[0]) not in self.network:
+                await Response(status_code=403)(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
 
 
 class JournalHeadersMiddleware:
@@ -59,6 +75,8 @@ class JournalHeadersMiddleware:
 
 class PreviewSource(Protocol):
     def wait_preview(self, previous: str | None) -> Preview | None: ...
+
+    def set_fps(self, fps: int | None) -> None: ...
 
 
 @asynccontextmanager
@@ -89,17 +107,22 @@ async def uploaded_media(request: Request) -> AsyncIterator[Path | bytearray]:
 
 
 def create_app(journal: Journal, statuses: Callable[[], list[dict]], *,
+               vpn: IPv4Interface | None = None,
                previews: Mapping[str, PreviewSource] | None = None,
                focus: CameraFocus | None = None,
                models: RecognitionBackend | None = None, settings: Settings | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, redirect_slashes=False, max_body_size=MAX_FORM_BYTES)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"], www_redirect=False)
+    hosts = [str(vpn.ip)] if vpn else ["127.0.0.1", "localhost"]
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=hosts, www_redirect=False)
+    if vpn:
+        app.add_middleware(VPNMiddleware, network=vpn.network)
     app.add_middleware(JournalHeadersMiddleware)
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=WEB_DIR / "templates")
     templates.env.filters.update(plate=display_plate, local_date=local_date)
 
     upload_lock = Lock()
+    fps_lock = Lock()
     csrf_token = secrets.token_urlsafe(24)
 
     def check_csrf(token: str) -> None:
@@ -150,11 +173,35 @@ def create_app(journal: Journal, statuses: Callable[[], list[dict]], *,
             result.append(dict(row, focus=area.coordinates() if area else None))
         return result
 
-    @app.post("/camera-focus")
-    async def camera_focus(request: Request) -> dict:
+    async def checked_form(request: Request) -> dict[str, str]:
         async with request.form() as fields:
             form = {key: value for key, value in fields.items() if isinstance(value, str)}
         check_csrf(form.get("csrf", ""))
+        return form
+
+    @app.post("/camera-fps")
+    def camera_fps(form: Annotated[dict[str, str], Depends(checked_form)]) -> dict:
+        camera = form.get("camera", "")
+        if not previews or camera not in previews:
+            raise HTTPException(404)
+        value = form.get("fps")
+        if value == "auto":
+            fps = None
+        elif value in {str(rate) for rate in FPS_CHOICES}:
+            fps = int(value)
+        else:
+            raise HTTPException(400, "Выберите частоту кадров из списка.")
+        # Keep the saved and live settings in the same order across browser tabs.
+        with fps_lock:
+            try:
+                journal.set_camera_fps(camera, fps)
+            except sqlite3.Error as error:
+                raise HTTPException(503, "Не удалось сохранить частоту кадров.") from error
+            previews[camera].set_fps(fps)
+        return {"fps_mode": fps}
+
+    @app.post("/camera-focus")
+    async def camera_focus(form: Annotated[dict[str, str], Depends(checked_form)]) -> dict:
         camera = form.get("camera", "")
         if focus is None or not previews or camera not in previews:
             raise HTTPException(404)
@@ -181,7 +228,7 @@ def create_app(journal: Journal, statuses: Callable[[], list[dict]], *,
         return templates.TemplateResponse(
             request, "index.html",
             {"args": args, "page": page, "records": records, "has_next": has_next, "filter_error": error,
-             "cameras": cameras, "statuses": rows, "csrf": csrf_token,
+             "cameras": cameras, "statuses": rows, "csrf": csrf_token, "fps_choices": FPS_CHOICES,
              "has_focus": focus is not None and bool(previews),
              "has_previews": bool(previews),
              "max_upload_bytes": MAX_UPLOAD_BYTES,

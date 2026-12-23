@@ -7,6 +7,7 @@ __pycache__/
 /config.json
 /data/
 /models/
+/.env
 
 # Local agent files
 /.scratch/

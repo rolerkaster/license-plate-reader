@@ -1,6 +1,6 @@
 {
   "zoneminder": {
-    "max_fps": 2,
+    "max_fps": 30,
     "use_proxy": false,
     "login_url": "https://zoneminder.example/zm/api/host/login.json",
     "stream_url": "https://zoneminder.example/zm/cgi-bin/nph-zms"
@@ -9,7 +9,7 @@
     {"id": "entrance", "name": "Въезд", "monitor": 1},
     {"id": "exit", "name": "Выезд", "monitor": 2}
   ],
-  "preview_fps": 20,
+  "preview_fps": 30,
   "stream_timeout_seconds": 15,
   "vehicle_model": "s",
   "analysis_fps": 6,

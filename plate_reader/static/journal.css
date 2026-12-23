@@ -52,7 +52,14 @@ button:disabled { opacity: .45; cursor: default; }
 .state { color: #8e520e; font-size: .87rem; display: flex; gap: .45rem; align-items: center; }
 .state::before { content: ''; width: .53rem; height: .53rem; border-radius: 50%; background: currentColor; }
 .state[data-state='live'] { color: #087455; }
-.performance { color: var(--muted); grid-column: 1 / -1; min-height: 1.45em; font-variant-numeric: tabular-nums; }
+.camera-stats { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .75rem; }
+.performance {
+  flex: 1 1 10rem; color: var(--muted); min-height: 1.45em; font-variant-numeric: tabular-nums; text-wrap: balance;
+}
+.fps-picker { display: flex; align-items: center; margin-left: auto; font-size: .83rem; font-weight: 550; }
+.fps-mode { width: auto; height: 30px; padding: 0 .45rem; font-size: .88rem; }
+.fps-mode:disabled { cursor: progress; }
+.fps-error { flex-basis: 100%; color: #a22d1e; }
 
 .diagnostics { grid-column: 1 / -1; color: var(--muted); font-size: .85rem; }
 .diagnostics summary { cursor: pointer; padding: .3rem 0; width: fit-content; }

@@ -1,0 +1,12 @@
+**
+!config.example.json
+!poetry.lock
+!scripts/
+!scripts/install.py
+!plate_reader/
+!plate_reader/*.py
+!plate_reader/static/
+!plate_reader/static/*.js
+!plate_reader/static/*.css
+!plate_reader/templates/
+!plate_reader/templates/*.html
