@@ -1,26 +1,43 @@
 {% if filter_error %}
-<p class="empty error" role="alert">{{ filter_error }}</p>
+<p class="panel empty error" role="alert">{{ filter_error }}</p>
 {% elif records %}
-<div class="table-scroll">
+<div class="section-heading">
+  <h2>Записи на странице <span class="count">{{ records | length }}</span></h2>
+  <span class="hint">Нажмите на запись, чтобы сверить снимки</span>
+</div>
+<div class="panel table-scroll">
   <table>
-    <thead><tr><th>Госномер</th><th>Камера</th><th>Автомобиль появился</th><th>Номер прочитан</th><th>Снимок</th></tr></thead>
+    <thead><tr><th>Номер</th><th>Камера</th><th title="Первый кадр, на котором обнаружили автомобиль в начале проезда">Появление</th><th aria-sort="descending">Чтение ↓</th><th>Снимки</th></tr></thead>
     <tbody>
       {% for record in records %}
-      <tr>
+      {% set snapshot = url_for('snapshot', record_id=record.id) %}
+      <tr data-id="{{ record.id }}">
         <td><span class="plate">{{ record.plate | plate }}</span></td>
         <td>{{ record.camera_name }}</td>
-        <td class="date">{{ record.appeared_at | local_date }}</td>
+        <td class="date"{% if record.appeared_at is none %} data-unknown title="Не удалось определить начало проезда"{% endif %}>{{ record.appeared_at | local_date }}</td>
         <td class="date">{{ record.read_at | local_date }}</td>
-        <td><a href="{{ url_for('snapshot', record_id=record.id) }}" target="_blank" rel="noopener">Открыть <span class="sr-only">снимок {{ record.plate | plate }}</span></a></td>
+        <td>
+          {% if record.has_vehicle %}
+          {% set vehicle = snapshot.include_query_params(vehicle=1) %}
+          <a class="snapshot vehicle" href="{{ vehicle }}" target="_blank" rel="noopener" aria-controls="preview">
+            <img src="{{ vehicle }}" loading="lazy" alt="Автомобиль в кадре · {{ record.plate | plate }}">
+          </a>
+          {% endif %}
+          <a class="snapshot" href="{{ snapshot }}" target="_blank" rel="noopener" aria-controls="preview">
+            <img src="{{ snapshot }}" loading="lazy" alt="Открыть снимок {{ record.plate | plate }}">
+          </a>
+        </td>
       </tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
-{% elif page == 1 %}
-<p class="empty">Записей пока нет.</p>
+{% elif page > 1 %}
+<p class="panel empty">На этой странице нет записей.</p>
+{% elif args.plate or args.camera or args.since or args.until %}
+<p class="panel empty">По этим фильтрам записей нет. <a data-reset-filters href="{{ url_for('index') }}">Сбросить фильтры</a></p>
 {% else %}
-<p class="empty">На этой странице нет записей.</p>
+<p class="panel empty">Записей пока нет. Здесь появятся подтверждённые номера и снимки.</p>
 {% endif %}
 {% if page > 1 or has_next %}
 <nav class="pagination" aria-label="Страницы журнала">

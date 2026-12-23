@@ -1,0 +1,44 @@
+services:
+  reader:
+    build: .
+    network_mode: host
+    environment:
+      PLATE_VPN: ${PLATE_VPN:?Set PLATE_VPN to the VPN address with its prefix length}
+      ZONEMINDER_USER: ${ZONEMINDER_USER:-}
+      ZONEMINDER_PASSWORD: ${ZONEMINDER_PASSWORD:-}
+    command: ["--vpn", "${PLATE_VPN}"]
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    cpus: 3
+    mem_limit: 4g
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - journal:/app/data
+      - ./config.json:/app/config.json:ro
+      - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import http.client, os
+          conn = http.client.HTTPConnection(os.environ["PLATE_VPN"].split("/")[0], 8080, timeout=4)
+          conn.request("GET", "/camera-status")
+          raise SystemExit(conn.getresponse().status != 200)
+      interval: 30s
+      timeout: 8s
+      start_period: 60s
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  journal:

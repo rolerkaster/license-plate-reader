@@ -1,0 +1,38 @@
+<div class="feed">
+  <img hidden draggable="false" alt="{{ camera.name }} · распознавание номеров" data-src="{{ url_for('frame').include_query_params(camera=camera.id) }}">
+  <span class="feed-message">Ожидание кадра</span>
+  <canvas class="markers" aria-hidden="true"></canvas>
+  <span class="outage" role="status" hidden></span>
+  <div class="freeze-bar" hidden>
+    <span class="frozen">Стоп-кадр<time></time></span>
+    {% if can_upload %}
+    <button type="button" class="scan-frame">Проверить кадр</button>
+    {% endif %}
+  </div>
+  <div class="feed-bar" role="group" aria-label="Просмотр · {{ camera.name }}">
+    <select class="quality" aria-label="Качество видео">
+      <option value="auto">Авто</option>
+      <option value="source">Исходное</option>
+      <option value="hd">До 1080p</option>
+      <option value="economy">До 540p</option>
+    </select>
+    <button class="freeze" type="button" disabled title="Остановить просмотр" aria-label="Остановить просмотр" aria-pressed="false">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path class="pause-icon" d="M5 4h5v16H5zm9 0h5v16h-5z"/><path class="resume-icon" d="M6 3l15 9-15 9z"/>
+      </svg>
+    </button>
+    <button class="markers-toggle" type="button" title="Показывать рамки" aria-label="Показывать рамки" aria-pressed="true">
+      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5M7 12h10"/>
+      </svg>
+    </button>
+    <button type="button" class="zoom-out" title="Отдалить" aria-label="Отдалить" disabled>−</button>
+    <button type="button" class="zoom-reset" title="Сбросить увеличение" aria-label="Сбросить увеличение">1×</button>
+    <button type="button" class="zoom-in" title="Приблизить" aria-label="Приблизить">+</button>
+    <button type="button" class="expand" hidden aria-label="Развернуть {{ camera.name }}" title="На весь экран">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/>
+      </svg>
+    </button>
+  </div>
+</div>

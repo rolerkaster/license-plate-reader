@@ -2,23 +2,96 @@
 {% block body %}
 <header class="top">
   <div class="layout top-content">
-    <h1>Журнал распознанных номеров</h1>
-    <form method="post" action="{{ url_for('logout') }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <button class="quiet" type="submit">Выйти</button>
-    </form>
+    {% include 'brand.html' %}
+    {% if can_upload %}
+    <nav class="tabs" aria-label="Разделы">
+      <a href="#monitor" aria-current="page">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <rect x="2" y="5" width="14" height="14" rx="3"/><path d="m16 10 6-3v10l-6-3"/>
+        </svg>
+        {{ 'Камеры' if has_previews else 'Журнал' }}
+      </a>
+      <a href="#file">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 15V3m-5 5 5-5 5 5M4 13v6a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6"/>
+        </svg>
+        Проверка файла
+      </a>
+    </nav>
+    {% endif %}
   </div>
 </header>
-<main class="layout main">
-  <section class="cameras" aria-label="Состояние камер">
-    {% for camera in statuses %}
-    <article class="panel camera" data-camera="{{ camera.id }}">
-      <h2>{{ camera.name }}</h2>
-      <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
-      <small class="performance">{{ camera.performance }}</small>
-    </article>
-    {% endfor %}
-  </section>
+<main class="layout">
+  {% if can_upload %}{% include 'scan.html' %}{% endif %}
+  <div id="monitor" class="main">
+  <div class="heading">
+    <h1>{{ 'Камеры' if has_previews else 'Распознанные номера' }}</h1>
+    <section class="cameras{% if has_previews %} feeds{% endif %}" aria-label="Состояние камер">
+      {% for camera in statuses %}
+      <article class="camera" data-camera="{{ camera.id }}">
+        {% if has_previews %}{% include "feed.html" %}{% endif %}
+        <h2>{{ camera.name }}</h2>
+        <span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span>
+        <div class="camera-stats">
+          <small class="performance">{{ camera.performance }}</small>
+          {% if has_previews and camera.fps_mode is defined %}
+          <label class="fps-picker">FPS
+            <select class="fps-mode" aria-label="Частота кадров · {{ camera.name }}"
+                    data-url="{{ url_for('camera_fps') }}" data-csrf="{{ csrf }}">
+              <option value="auto"{% if camera.fps_mode is none %} selected{% endif %}>Авто</option>
+              {% for fps in fps_choices %}
+              <option value="{{ fps }}"{% if camera.fps_mode == fps %} selected{% endif %}>{{ fps }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <small class="fps-error" role="status" hidden>Не удалось сохранить FPS. Обновите страницу и повторите попытку.</small>
+          {% endif %}
+        </div>
+        {% if camera.input_fps is defined or has_focus %}
+        <details class="diagnostics">
+          <summary>Диагностика</summary>
+          {% if has_focus %}
+          <button type="button" class="focus-open quiet" data-area="{{ camera.focus|tojson }}"
+                  aria-haspopup="dialog" aria-controls="focus-dialog">
+            Зона поиска для дальних машин
+          </button>
+          {% endif %}
+          {% if camera.input_fps is defined %}
+          <dl>
+            <div><dt>Кадр камеры</dt><dd class="source-size">—</dd></div>
+            <div><dt>Кадр в браузере</dt><dd class="browser-size">—</dd></div>
+            <div><dt>Входящий поток</dt><dd class="input-rate">{{ camera.input_fps }} кадр/с</dd></div>
+            {% if camera.requested_fps is number %}
+            <div><dt>Лимит ZoneMinder</dt><dd class="requested-rate">{{ camera.requested_fps }} кадр/с</dd></div>
+            {% endif %}
+            <div class="bandwidth" {% if camera.input_mbps is not number %}hidden{% endif %}>
+              <dt>Трафик MJPEG</dt><dd>{{ camera.input_mbps }} Мбит/с</dd>
+            </div>
+            <div><dt>Обновление в браузере</dt><dd class="browser-rate">—</dd></div>
+            {% if inference_device %}
+            <div><dt>Распознавание</dt><dd>{{ inference_device|upper }}</dd></div>
+            {% endif %}
+            <div><dt>Анализ кадра</dt><dd class="analysis-delay">—</dd></div>
+            <div><dt>Машин в кадре</dt><dd class="detected-count">—</dd></div>
+            <div><dt>Номеров подтверждено</dt><dd class="confirmed-count">—</dd></div>
+            <div><dt>Состояние камеры</dt><dd><span class="state" data-state="{{ camera.state }}">{{ camera.label }}</span></dd></div>
+            <div><dt>Количество сбоев связи</dt><dd class="interruptions">{{ camera.reconnects }}</dd></div>
+            <div><dt>Последний сбой связи</dt><dd class="last-failure">{{ camera.last_failure or 'Сбоев не было' }}</dd></div>
+            <div class="analysis-errors" {% if not camera.analysis_errors %}hidden{% endif %}>
+              <dt>Ошибки анализа</dt><dd>{{ camera.analysis_errors }} · {{ camera.last_analysis_error }}</dd>
+            </div>
+          </dl>
+          {% endif %}
+        </details>
+        {% endif %}
+      </article>
+      {% endfor %}
+    </section>
+    {% if has_previews %}
+    <p class="legend"><span>Автомобиль</span><span>Номер подтверждён</span></p>
+    {% endif %}
+  </div>
+  <h2 class="journal-title">Журнал проездов</h2>
   <form method="get" class="panel filters" action="{{ url_for('index') }}">
     <label>Номер<input name="plate" value="{{ args.plate }}" placeholder="А123ВС 77" maxlength="20" autocomplete="off"></label>
     <label>Камера
@@ -31,10 +104,48 @@
     </label>
     <label>Прочитан с<input type="datetime-local" name="since" value="{{ args.since }}"></label>
     <label>Прочитан до<input type="datetime-local" name="until" value="{{ args.until }}"></label>
-    <div class="actions"><button type="submit">Найти</button><a href="{{ url_for('index') }}">Сбросить</a></div>
+    <div class="actions"><button type="submit">Найти</button><a data-reset-filters href="{{ url_for('index') }}">Сбросить</a></div>
   </form>
-  <section id="entries" class="panel entries" aria-label="Записи журнала">{% include 'entries.html' %}</section>
   <p id="refresh-error" class="error" role="status" hidden>Не удалось обновить журнал. Повторяем подключение.</p>
+  <div class="workspace">
+    <section id="entries" aria-label="Записи журнала">{% include 'entries.html' %}</section>
+    <dialog id="preview" class="panel" aria-labelledby="preview-title">
+      <div class="section-heading">
+        <h2 id="preview-title">Сверка номера</h2>
+        <button type="button" class="close" aria-label="Закрыть просмотр">×</button>
+      </div>
+      <div aria-live="polite">
+        <p class="plate"></p>
+        <a class="photo vehicle" target="_blank" rel="noopener" hidden>
+          <img alt="Открыть снимок автомобиля">
+          <span hidden>Снимок автомобиля недоступен</span>
+        </a>
+        <a class="photo number" target="_blank" rel="noopener">
+          <img alt="Открыть исходный снимок номера">
+          <span hidden>Снимок недоступен</span>
+        </a>
+        <dl>
+          <div><dt>Камера</dt><dd id="camera-name"></dd></div>
+          <div><dt>Появление</dt><dd id="appeared"></dd></div>
+          <div><dt>Чтение</dt><dd id="read"></dd></div>
+          <div><dt>Снимок номера</dt><dd id="snapshot-size"></dd></div>
+        </dl>
+        <p id="appearance-hint" class="hint" hidden>
+          Начало проезда неизвестно. Возможно, машина уже была в кадре при подключении
+          или система распознала номер, но не смогла отследить автомобиль.
+        </p>
+      </div>
+      <div class="controls">
+        <button id="previous" type="button">← Предыдущая</button>
+        <button id="next" type="button">Следующая →</button>
+      </div>
+    </dialog>
+  </div>
+  </div>
 </main>
+{% if has_focus %}{% include 'focus.html' %}{% endif %}
+{% if can_upload %}<script src="{{ url_for('static', path='/scan.js') }}" defer></script>{% endif %}
 <script src="{{ url_for('static', path='/journal.js') }}" defer></script>
+{% if has_previews %}<script src="{{ url_for('static', path='/feeds.js') }}" defer></script>{% endif %}
+{% if has_focus %}<script src="{{ url_for('static', path='/focus.js') }}" defer></script>{% endif %}
 {% endblock %}
